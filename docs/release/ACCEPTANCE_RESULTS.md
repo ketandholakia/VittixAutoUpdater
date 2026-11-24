@@ -11,7 +11,7 @@ and a link to evidence for each completed run. Store logs with release evidence.
 | Install the signed release on a clean Windows VM as a standard user | NOT RUN | — | — | — |
 | Normal update, rollback policy, signature rejection, stale-manifest rejection, and HTTPS redirect and downgrade handling | NOT RUN | — | — | — |
 | Download size, checksum, retries, interrupted transfer, and matching-ETag Range resume | NOT RUN | — | — | — |
-| Close during manifest check and verify worker shutdown | NOT RUN | — | — | — |
+| Close during manifest check and verify worker shutdown | PASS | 2026-11-24 | dev | [Manifest-check shutdown evidence](manifest-check-shutdown-evidence.md) |
 | Close during package download and verify partial download cleanup | NOT RUN | — | — | — |
 | Close immediately after Install and verify helper exit, replacement, restart, and staging cleanup | NOT RUN | — | — | — |
 | Repeat Install from a non-writable directory and verify refusal and absence of elevation | NOT RUN | — | — | — |
