@@ -16,7 +16,7 @@ and a link to evidence for each completed run. Store logs with release evidence.
 | Close immediately after Install and verify helper exit, replacement, restart, and staging cleanup | NOT RUN | — | — | — |
 | Repeat Install from a non-writable directory and verify refusal and absence of elevation | NOT RUN | — | — | — |
 | Consecutive signed updates A → B → C with final builds, non-ASCII install path, preserved settings, and rotating executable backup | NOT RUN | — | — | — |
-| Forced mid-copy failure and verification of restored hashes, settings, restart, and retained backup | NOT RUN | — | — | — |
+| Forced mid-copy failure and verification of restored hashes, settings, restart, and retained backup | PASS | 2026-11-24 | dev | [Forced-copy rollback evidence](forced-copy-rollback-evidence.md) |
 | Program Files refusal as a standard user and responsive GUI | NOT RUN | — | — | — |
 | SMB UNC refusal, responsive GUI, disabled Download, and zero network requests | NOT RUN | — | — | — |
 | SMB mapped-drive refusal, responsive GUI, disabled Download, and zero network requests | NOT RUN | — | — | — |
