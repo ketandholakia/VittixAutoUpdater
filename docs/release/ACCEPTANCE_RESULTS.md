@@ -12,7 +12,7 @@ and a link to evidence for each completed run. Store logs with release evidence.
 | Normal update, rollback policy, signature rejection, stale-manifest rejection, and HTTPS redirect and downgrade handling | NOT RUN | — | — | — |
 | Download size, checksum, retries, interrupted transfer, and matching-ETag Range resume | NOT RUN | — | — | — |
 | Close during manifest check and verify worker shutdown | PASS | 2026-11-24 | dev | [Manifest-check shutdown evidence](manifest-check-shutdown-evidence.md) |
-| Close during package download and verify partial download cleanup | NOT RUN | — | — | — |
+| Close during package download and verify partial download cleanup | PASS | 2026-11-24 | dev | [Package-download shutdown evidence](package-download-shutdown-evidence.md) |
 | Close immediately after Install and verify helper exit, replacement, restart, and staging cleanup | NOT RUN | — | — | — |
 | Repeat Install from a non-writable directory and verify refusal and absence of elevation | NOT RUN | — | — | — |
 | Consecutive signed updates A → B → C with final builds, non-ASCII install path, preserved settings, and rotating executable backup | PASS | 2026-11-24 | dev | [Consecutive update evidence](consecutive-update-evidence.md) |
