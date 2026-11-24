@@ -260,22 +260,15 @@ begin
   end;
 end;
 
-function IsoUtc(const Value: TDateTime): string;
-var
-  UtcValue: TDateTime;
-begin
-  UtcValue := TTimeZone.Local.ToUniversalTime(Value);
-  Result := FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"Z"', UtcValue);
-end;
-
 function BuildManifest(Server: TIntegrationHttpServer; const Version: string;
-  IssuedAt: TDateTime; FileSize: Int64 = 3;
+  IssuedAtUtc: TDateTime; FileSize: Int64 = 3;
   const Checksum: string = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'): string;
 begin
   Result := Format(
     '{"Demo":{"version":"%s","download_url":"%s",' +
     '"file_size":%d,"checksum":"sha256:%s","issued_at":"%s"}}',
-    [Version, Server.Url('/package'), FileSize, Checksum, IsoUtc(IssuedAt)]);
+    [Version, Server.Url('/package'), FileSize, Checksum,
+      FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"Z"', IssuedAtUtc)]);
 end;
 
 function NewEngine(Server: TIntegrationHttpServer; const PublicKey: string;
@@ -676,7 +669,7 @@ var
   Engine: TUpdateEngine;
   Manifest: TUpdateManifest;
   CheckResult: TUpdateCheckResult;
-  NowUtc: TDateTime;
+  FirstIssuedAtUtc: TDateTime;
 begin
   Key := TTestSigningKey.Create;
   Server := TIntegrationHttpServer.Create;
@@ -685,8 +678,8 @@ begin
   SetRollbackRegistryTestAccessFailure(False);
   try
     DeleteTestRegistryScope(Scope);
-    NowUtc := TTimeZone.Local.ToUniversalTime(Now);
-    SetSignedResponse(Server, Key, BuildManifest(Server, '2.0.0.0', NowUtc));
+    FirstIssuedAtUtc := TTimeZone.Local.ToUniversalTime(Now) - EncodeTime(0, 2, 0, 0);
+    SetSignedResponse(Server, Key, BuildManifest(Server, '2.0.0.0', FirstIssuedAtUtc));
     Engine := NewEngine(Server, Key.PublicKey);
     try
       CheckResult := CompleteEngineCheck(Engine, Manifest, ErrorMessage);
@@ -700,7 +693,8 @@ begin
       Engine.Free;
     end;
 
-    SetSignedResponse(Server, Key, BuildManifest(Server, '1.9.9.9', NowUtc - EncodeTime(1, 0, 0, 0)));
+    SetSignedResponse(Server, Key, BuildManifest(Server, '1.9.9.9',
+      FirstIssuedAtUtc - EncodeTime(1, 0, 0, 0)));
     Engine := NewEngine(Server, Key.PublicKey);
     try
       CheckResult := CompleteEngineCheck(Engine, Manifest, ErrorMessage);
@@ -714,7 +708,8 @@ begin
       Engine.Free;
     end;
 
-    SetSignedResponse(Server, Key, BuildManifest(Server, '2.0.1.0', NowUtc + EncodeTime(0, 1, 0, 0)));
+    SetSignedResponse(Server, Key, BuildManifest(Server, '2.0.1.0',
+      FirstIssuedAtUtc + EncodeTime(0, 1, 0, 0)));
     Engine := NewEngine(Server, Key.PublicKey);
     try
       CheckResult := CompleteEngineCheck(Engine, Manifest, ErrorMessage);
@@ -728,7 +723,7 @@ begin
       Engine.Free;
     end;
 
-    SetSignedResponse(Server, Key, BuildManifest(Server, '2.0.0.0', NowUtc));
+    SetSignedResponse(Server, Key, BuildManifest(Server, '2.0.0.0', FirstIssuedAtUtc));
     Engine := NewEngine(Server, Key.PublicKey);
     try
       CheckResult := CompleteEngineCheck(Engine, Manifest, ErrorMessage);
