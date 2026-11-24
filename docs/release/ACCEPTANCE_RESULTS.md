@@ -10,6 +10,7 @@ and a link to evidence for each completed run. Store logs with release evidence.
 | --- | --- | --- | --- | --- |
 | Install the signed release on a clean Windows VM as a standard user | NOT RUN | — | — | — |
 | Normal update, rollback policy, signature rejection, stale-manifest rejection, and HTTPS redirect and downgrade handling | NOT RUN | — | — | — |
+| Live HTTPS redirect and HTTP downgrade rejection | PASS | 2026-11-24 | dev | [HTTPS redirect evidence](https-redirect-evidence.md) |
 | Download size, checksum, retries, interrupted transfer, and matching-ETag Range resume | NOT RUN | — | — | — |
 | Close during manifest check and verify worker shutdown | PASS | 2026-11-24 | dev | [Manifest-check shutdown evidence](manifest-check-shutdown-evidence.md) |
 | Close during package download and verify partial download cleanup | PASS | 2026-11-24 | dev | [Package-download shutdown evidence](package-download-shutdown-evidence.md) |
