@@ -19,8 +19,8 @@ and a link to evidence for each completed run. Store logs with release evidence.
 | Consecutive signed updates A → B → C with final builds, non-ASCII install path, preserved settings, and rotating executable backup | PASS | 2026-11-24 | dev | [Consecutive update evidence](consecutive-update-evidence.md) |
 | Forced mid-copy failure and verification of restored hashes, settings, restart, and retained backup | PASS | 2026-11-24 | dev | [Forced-copy rollback evidence](forced-copy-rollback-evidence.md) |
 | Program Files refusal as a standard user and responsive GUI | PASS | 2026-11-24 | VAUTest | [Program Files refusal evidence](program-files-refusal-evidence.md) |
-| SMB UNC refusal, responsive GUI, disabled Download, and zero network requests | NOT RUN | — | — | — |
-| SMB mapped-drive refusal, responsive GUI, disabled Download, and zero network requests | NOT RUN | — | — | — |
+| SMB UNC refusal, responsive GUI, disabled Download, and zero network requests | PASS | 2026-11-24 | VAUTest | [SMB refusal evidence](smb-refusal-evidence.md) |
+| SMB mapped-drive refusal, responsive GUI, disabled Download, and zero network requests | PASS | 2026-11-24 | VAUTest | [SMB refusal evidence](smb-refusal-evidence.md) |
 | Authenticode publisher pin using the expected certificate SHA-256 thumbprint | NOT RUN | — | — | — |
 | SmartScreen and customer antivirus with HTTPS download, signed payload, and Authenticode pin enabled | NOT RUN | — | — | — |
 | Recoverable offline signing key and passphrase backups, with no private signing key on the test VM | NOT RUN | — | — | — |
