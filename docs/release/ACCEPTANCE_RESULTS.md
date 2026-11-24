@@ -22,7 +22,7 @@ and a link to evidence for each completed run. Store logs with release evidence.
 | Program Files refusal as a standard user and responsive GUI | PASS | 2026-11-24 | VAUTest | [Program Files refusal evidence](program-files-refusal-evidence.md) |
 | SMB UNC refusal, responsive GUI, disabled Download, and zero network requests | PASS | 2026-11-24 | VAUTest | [SMB refusal evidence](smb-refusal-evidence.md) |
 | SMB mapped-drive refusal, responsive GUI, disabled Download, and zero network requests | PASS | 2026-11-24 | VAUTest | [SMB refusal evidence](smb-refusal-evidence.md) |
-| Authenticode publisher pin using the expected certificate SHA-256 thumbprint | NOT RUN | — | — | — |
+| Authenticode publisher pin using the expected certificate SHA-256 thumbprint | PASS | 2026-11-24 | dev | [Authenticode pin evidence](authenticode-pin-evidence.md) |
 | SmartScreen and customer antivirus with HTTPS download, signed payload, and Authenticode pin enabled | NOT RUN | — | — | — |
 | Recoverable offline signing key and passphrase backups, with no private signing key on the test VM | NOT RUN | — | — | — |
 | Record executable hash, manifest signature, Windows version, and GUI evidence | NOT RUN | — | — | — |
