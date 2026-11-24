@@ -14,6 +14,7 @@ and a link to evidence for each completed run. Store logs with release evidence.
 | Close during manifest check and verify worker shutdown | PASS | 2026-11-24 | dev | [Manifest-check shutdown evidence](manifest-check-shutdown-evidence.md) |
 | Close during package download and verify partial download cleanup | PASS | 2026-11-24 | dev | [Package-download shutdown evidence](package-download-shutdown-evidence.md) |
 | Close immediately after Install and verify helper exit, replacement, restart, and staging cleanup | NOT RUN | — | — | — |
+| Automatic shutdown after Install, replacement, restart, and helper file cleanup | PASS | 2026-11-24 | dev | [Install shutdown evidence](install-shutdown-evidence.md) |
 | Repeat Install from a non-writable directory and verify refusal and absence of elevation | NOT RUN | — | — | — |
 | Consecutive signed updates A → B → C with final builds, non-ASCII install path, preserved settings, and rotating executable backup | PASS | 2026-11-24 | dev | [Consecutive update evidence](consecutive-update-evidence.md) |
 | Forced mid-copy failure and verification of restored hashes, settings, restart, and retained backup | PASS | 2026-11-24 | dev | [Forced-copy rollback evidence](forced-copy-rollback-evidence.md) |
