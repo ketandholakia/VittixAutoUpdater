@@ -8,6 +8,11 @@ function AllocatePrivateStagingDirectory(const BaseDirectory: string): string;
 function SafeDeletePrivateStagingDirectory(const Directory, BaseDirectory: string): Boolean;
 function CreateExclusiveStagingFile(const FileName: string): Boolean;
 function IsPathWithoutReparsePoints(const Directory: string): Boolean;
+// Deletes staging directories under BaseDirectory whose newest file is older
+// than MinimumAgeSeconds. Directories that keep a recovery backup are skipped.
+// Returns the number of directories removed.
+function SweepStaleStagingDirectories(const BaseDirectory: string;
+  MinimumAgeSeconds: Int64): Integer;
 {$IFDEF VITTIX_TEST_STAGING}
 procedure SetStagingTestIdentifiers(const Identifiers: TArray<string>);
 procedure SetStagingTestRandomFailure(Value: Boolean);
@@ -292,6 +297,95 @@ begin
     Result := True;
   except
     Result := False;
+  end;
+end;
+
+function FileTimeToInt64(const Value: TFileTime): Int64;
+begin
+  Result := Int64(Value.dwHighDateTime) shl 32 or Value.dwLowDateTime;
+end;
+
+// Returns the newest last-write time in the tree, without following reparse
+// points, as a UTC FILETIME value.
+function LatestWriteTimeNoFollow(const Directory: string): Int64;
+var
+  Data: TWin32FindData;
+  Handle: THandle;
+  Path, Child: string;
+  Stamp: Int64;
+begin
+  Result := 0;
+  Path := IncludeTrailingPathDelimiter(Directory);
+  Handle := FindFirstFile(PChar(Path + '*'), Data);
+  if Handle = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    repeat
+      if (string(Data.cFileName) = '..') then
+        Continue;
+      Stamp := FileTimeToInt64(Data.ftLastWriteTime);
+      if Stamp > Result then
+        Result := Stamp;
+      Child := Path + Data.cFileName;
+      if (string(Data.cFileName) <> '.') and
+         ((Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+         ((Data.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0) then
+      begin
+        Stamp := LatestWriteTimeNoFollow(Child);
+        if Stamp > Result then
+          Result := Stamp;
+      end;
+    until not FindNextFile(Handle, Data);
+  finally
+    Winapi.Windows.FindClose(Handle);
+  end;
+end;
+
+function SweepStaleStagingDirectories(const BaseDirectory: string;
+  MinimumAgeSeconds: Int64): Integer;
+const
+  FileTimeTicksPerSecond = 10000000;
+var
+  Data: TWin32FindData;
+  Handle: THandle;
+  Base, Candidate: string;
+  NowTime: TFileTime;
+  Cutoff, Latest: Int64;
+  Candidates: TArray<string>;
+begin
+  Result := 0;
+  if (MinimumAgeSeconds < 0) or not IsPathWithoutReparsePoints(BaseDirectory) then
+    Exit;
+  Base := IncludeTrailingPathDelimiter(BaseDirectory);
+  GetSystemTimeAsFileTime(NowTime);
+  Cutoff := FileTimeToInt64(NowTime) - MinimumAgeSeconds * FileTimeTicksPerSecond;
+
+  Handle := FindFirstFile(PChar(Base + STAGING_PREFIX + '*'), Data);
+  if Handle = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    repeat
+      if ((Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+         ((Data.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0) then
+        Candidates := Candidates + [Base + Data.cFileName];
+    until not FindNextFile(Handle, Data);
+  finally
+    Winapi.Windows.FindClose(Handle);
+  end;
+
+  for Candidate in Candidates do
+  begin
+    if not IsExpectedStagingDirectory(Candidate, BaseDirectory) then
+      Continue;
+    // A backup folder is left only when the helper could not restore the
+    // previous files. Keep it for manual recovery.
+    if DirectoryExists(IncludeTrailingPathDelimiter(Candidate) + 'backup') then
+      Continue;
+    Latest := LatestWriteTimeNoFollow(Candidate);
+    if (Latest = 0) or (Latest > Cutoff) then
+      Continue;
+    if SafeDeletePrivateStagingDirectory(Candidate, BaseDirectory) then
+      Inc(Result);
   end;
 end;
 

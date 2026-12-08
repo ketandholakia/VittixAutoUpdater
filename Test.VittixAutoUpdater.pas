@@ -94,6 +94,14 @@ type
     [Test] procedure ApplyScriptBacksUpRestoresAndPreservesFiles;
     [Test] procedure ApplyScriptRejectsUnsafePreserveFilesWithoutMatchingPayload;
     [Test] procedure ApplyScriptCompletesTwiceAndRollsBackPartialCopy;
+    [Test] procedure ApplyScriptWaitsForProcessIdBeforeRename;
+    [Test] procedure ApplyScriptWaitsForRunningProcessToExit;
+    [Test] procedure ApplyScriptLeavesInstallUnchangedWhenProcessStaysRunning;
+    [Test] procedure ApplyScriptRecordsOutcomeAndCleansStaging;
+    [Test] procedure ApplyScriptKeepsBackupWhenRestoreFails;
+    [Test] procedure ApplyScriptRejectsUnsafeResultKeyAndVersion;
+    [Test] procedure ApplyResultReaderParsesAndClearsResults;
+    [Test] procedure StaleStagingSweepRemovesOnlyOldUnprotectedDirectories;
   end;
 
 implementation
@@ -105,7 +113,9 @@ uses
   System.Hash,
   System.Zip,
   System.StrUtils,
+  System.Win.Registry,
   VittixAutoUpdater.Network,
+  VittixAutoUpdater.Staging,
   VittixAutoUpdater.Engine
 {$IFDEF VITTIX_TEST_LOOPBACK}
   , IdHTTPServer, IdCustomHTTPServer, IdContext, IdGlobal, IdSocketHandle
@@ -2389,6 +2399,411 @@ begin
     Assert.IsFalse(FileExists(TPath.Combine(AppDir, 'added.txt')));
   finally
     TDirectory.Delete(Root, True);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.ApplyScriptWaitsForProcessIdBeforeRename;
+var
+  Script: string;
+  WaitAt, ProbeAt, TimeoutAt, RenameLoopAt, RenameAt: Integer;
+begin
+  Script := BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
+    ['App.exe'], nil, 4321, 7);
+  WaitAt := Pos(':WAITEXIT', Script);
+  ProbeAt := Pos('tasklist /FI "PID eq 4321" /NH /FO CSV 2>nul | find """4321""" >nul',
+    Script);
+  TimeoutAt := Pos('if %VAU_WAITED% GEQ 7 goto RENAME_FAILED', Script);
+  RenameLoopAt := Pos(':WAITLOOP', Script);
+  RenameAt := Pos('ren "C:\App\App.exe" "App.exe.old" 2>nul', Script);
+  Assert.AreEqual(1, Pos('chcp 65001 >nul', Script));
+  Assert.IsTrue(WaitAt > 0);
+  Assert.IsTrue(ProbeAt > WaitAt);
+  Assert.IsTrue(TimeoutAt > ProbeAt);
+  Assert.IsTrue(RenameLoopAt > TimeoutAt);
+  Assert.IsTrue(RenameAt > RenameLoopAt);
+
+  Script := BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
+    ['App.exe'], nil);
+  Assert.AreEqual(0, Pos(':WAITEXIT', Script));
+  Assert.AreEqual(0, Pos('tasklist', Script));
+
+  Assert.WillRaise(
+    procedure
+    begin
+      BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
+        ['App.exe'], nil, 4321, 0);
+    end,
+    EArgumentOutOfRangeException);
+end;
+
+function StartHiddenPing(Count: Integer): TProcessInformation;
+var
+  StartupInfo: TStartupInfo;
+  CommandLine: string;
+begin
+  FillChar(StartupInfo, SizeOf(StartupInfo), 0);
+  StartupInfo.cb := SizeOf(StartupInfo);
+  StartupInfo.dwFlags := STARTF_USESHOWWINDOW;
+  StartupInfo.wShowWindow := SW_HIDE;
+  FillChar(Result, SizeOf(Result), 0);
+  CommandLine := Format('ping.exe -n %d 127.0.0.1', [Count]);
+  UniqueString(CommandLine);
+  Assert.IsTrue(CreateProcess(nil, PChar(CommandLine), nil, nil, False,
+    CREATE_NO_WINDOW, nil, nil, StartupInfo, Result),
+    'Could not start the stand-in application process');
+end;
+
+procedure PrepareWaitFixture(out Root, AppDir, AppExe, SourceDir,
+  ScriptPath: string);
+begin
+  Root := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  AppDir := TPath.Combine(Root, 'app');
+  AppExe := TPath.Combine(AppDir, 'App.exe');
+  SourceDir := TPath.Combine(Root, 'stage\payload');
+  ScriptPath := TPath.Combine(Root, 'stage\apply.cmd');
+  TDirectory.CreateDirectory(AppDir);
+  TDirectory.CreateDirectory(SourceDir);
+  TFile.WriteAllText(AppExe, 'A');
+  TFile.WriteAllText(TPath.Combine(SourceDir, 'App.exe'), 'B');
+end;
+
+function BuildInertWaitScript(const AppExe, SourceDir, AppDir: string;
+  ProcessId: Cardinal; TimeoutSeconds: Integer): string;
+begin
+  Result := BuildApplyScript(AppExe, SourceDir, AppDir, ['App.exe'], nil,
+    ProcessId, TimeoutSeconds);
+  Result := StringReplace(Result, 'start "" "', 'rem test restart "', [rfReplaceAll]);
+end;
+
+procedure TVittixAutoUpdaterTests.ApplyScriptWaitsForRunningProcessToExit;
+var
+  Root, AppDir, AppExe, SourceDir, ScriptPath, Output: string;
+  Child: TProcessInformation;
+  ExitCode: DWORD;
+begin
+  PrepareWaitFixture(Root, AppDir, AppExe, SourceDir, ScriptPath);
+  // ping -n 4 runs for about three seconds.
+  Child := StartHiddenPing(4);
+  try
+    TFile.WriteAllBytes(ScriptPath, TEncoding.UTF8.GetBytes(
+      BuildInertWaitScript(AppExe, SourceDir, AppDir, Child.dwProcessId, 20)));
+    ExitCode := RunBatchScript(ScriptPath, Output);
+    Assert.AreEqual<DWORD>(0, ExitCode, Output);
+    Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(Child.hProcess, 0),
+      'The helper replaced files while the application process was running');
+    Assert.AreEqual('B', TFile.ReadAllText(AppExe));
+    Assert.AreEqual('A', TFile.ReadAllText(AppExe + '.old'));
+  finally
+    TerminateProcess(Child.hProcess, 0);
+    CloseHandle(Child.hThread);
+    CloseHandle(Child.hProcess);
+    TDirectory.Delete(Root, True);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.ApplyScriptLeavesInstallUnchangedWhenProcessStaysRunning;
+var
+  Root, AppDir, AppExe, SourceDir, ScriptPath, Output: string;
+  Child: TProcessInformation;
+  ExitCode: DWORD;
+begin
+  PrepareWaitFixture(Root, AppDir, AppExe, SourceDir, ScriptPath);
+  Child := StartHiddenPing(60);
+  try
+    TFile.WriteAllBytes(ScriptPath, TEncoding.UTF8.GetBytes(
+      BuildInertWaitScript(AppExe, SourceDir, AppDir, Child.dwProcessId, 2)));
+    ExitCode := RunBatchScript(ScriptPath, Output);
+    Assert.AreEqual<DWORD>(1, ExitCode, Output);
+    Assert.AreEqual<DWORD>(WAIT_TIMEOUT, WaitForSingleObject(Child.hProcess, 0));
+    Assert.AreEqual('A', TFile.ReadAllText(AppExe));
+    Assert.IsFalse(FileExists(AppExe + '.old'));
+  finally
+    TerminateProcess(Child.hProcess, 0);
+    WaitForSingleObject(Child.hProcess, 5000);
+    CloseHandle(Child.hThread);
+    CloseHandle(Child.hProcess);
+    TDirectory.Delete(Root, True);
+  end;
+end;
+
+function NewTestResultKey: string;
+begin
+  Result := 'Software\VittixAutoUpdaterTests\ApplyResult\T' +
+    StringReplace(TPath.GetRandomFileName, '.', '', [rfReplaceAll]);
+end;
+
+// Lists the staging directory entries other than the test log.
+function StagingLeftovers(const StageDir: string): string;
+var
+  Entry: string;
+begin
+  Result := '';
+  if not TDirectory.Exists(StageDir) then
+    Exit;
+  for Entry in TDirectory.GetFileSystemEntries(StageDir) do
+    if not EndsText('.log', Entry) then
+      Result := Result + ExtractFileName(Entry) + ' ';
+end;
+
+procedure TVittixAutoUpdaterTests.ApplyScriptRecordsOutcomeAndCleansStaging;
+var
+  Root, AppDir, AppExe, StageDir, SourceDir, ScriptPath, LockedPath,
+    Output, ResultKey: string;
+  ApplyResult: TApplyResult;
+  ExitCode: DWORD;
+  LockedFile: TFileStream;
+  Child: TProcessInformation;
+
+  procedure WritePayload(const Version: string);
+  begin
+    TDirectory.CreateDirectory(SourceDir);
+    TFile.WriteAllText(TPath.Combine(SourceDir, 'App.exe'), Version);
+    TFile.WriteAllText(TPath.Combine(SourceDir, 'locked.txt'), Version + ' locked');
+    TFile.WriteAllText(TPath.Combine(TPath.GetDirectoryName(SourceDir), 'package.zip'), 'zip');
+  end;
+
+  function Apply(ProcessId: Cardinal = 0): DWORD;
+  var
+    Script: string;
+  begin
+    Script := BuildApplyScript(AppExe, SourceDir, AppDir,
+      ['App.exe', 'locked.txt'], nil, ProcessId, 2, ResultKey, '2.0.0.0');
+    Script := StringReplace(Script, 'start "" "', 'rem test restart "', [rfReplaceAll]);
+    TFile.WriteAllBytes(ScriptPath, TEncoding.UTF8.GetBytes(Script));
+    Result := RunBatchScript(ScriptPath, Output);
+  end;
+
+begin
+  Root := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  AppDir := TPath.Combine(Root, 'app');
+  AppExe := TPath.Combine(AppDir, 'App.exe');
+  LockedPath := TPath.Combine(AppDir, 'locked.txt');
+  StageDir := TPath.Combine(Root, 'stage');
+  SourceDir := TPath.Combine(StageDir, 'payload');
+  ScriptPath := TPath.Combine(StageDir, 'apply.cmd');
+  ResultKey := NewTestResultKey;
+  TDirectory.CreateDirectory(AppDir);
+  try
+    TFile.WriteAllText(AppExe, 'A');
+    TFile.WriteAllText(LockedPath, 'A locked');
+
+    // Success: the outcome is recorded and the staging tree is removed.
+    WritePayload('B');
+    ExitCode := Apply;
+    Assert.AreEqual<DWORD>(0, ExitCode, Output);
+    Assert.IsTrue(ReadApplyResult(ResultKey, ApplyResult, True), Output);
+    Assert.AreEqual(Ord(aoApplied), Ord(ApplyResult.Outcome));
+    Assert.AreEqual('2.0.0.0', ApplyResult.TargetVersion);
+    Assert.AreEqual('', ApplyResult.RecoveryPath);
+    Assert.AreEqual('', StagingLeftovers(StageDir));
+
+    // A failed copy restores the previous files and still cleans up.
+    WritePayload('C');
+    LockedFile := TFileStream.Create(LockedPath, fmOpenRead or fmShareDenyWrite);
+    try
+      ExitCode := Apply;
+    finally
+      LockedFile.Free;
+    end;
+    Assert.AreEqual<DWORD>(1, ExitCode, Output);
+    Assert.AreEqual('B', TFile.ReadAllText(AppExe));
+    Assert.IsTrue(ReadApplyResult(ResultKey, ApplyResult, True), Output);
+    Assert.AreEqual(Ord(aoRolledBack), Ord(ApplyResult.Outcome));
+    Assert.AreEqual('', StagingLeftovers(StageDir));
+
+    // The application did not exit in time: nothing changed.
+    WritePayload('D');
+    Child := StartHiddenPing(60);
+    try
+      ExitCode := Apply(Child.dwProcessId);
+    finally
+      TerminateProcess(Child.hProcess, 0);
+      WaitForSingleObject(Child.hProcess, 5000);
+      CloseHandle(Child.hThread);
+      CloseHandle(Child.hProcess);
+    end;
+    Assert.AreEqual<DWORD>(1, ExitCode, Output);
+    Assert.AreEqual('B', TFile.ReadAllText(AppExe));
+    Assert.IsTrue(ReadApplyResult(ResultKey, ApplyResult, True), Output);
+    Assert.AreEqual(Ord(aoNotApplied), Ord(ApplyResult.Outcome));
+    Assert.AreEqual('', StagingLeftovers(StageDir));
+    Assert.IsFalse(ReadApplyResult(ResultKey, ApplyResult, False));
+  finally
+    DeleteApplyResult(ResultKey);
+    TDirectory.Delete(Root, True);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.ApplyScriptKeepsBackupWhenRestoreFails;
+var
+  Root, AppDir, AppExe, StageDir, SourceDir, ScriptPath, LockedPath,
+    Output, ResultKey, Script, RestoreRename: string;
+  ApplyResult: TApplyResult;
+  ExitCode: DWORD;
+  LockedFile: TFileStream;
+begin
+  Root := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  AppDir := TPath.Combine(Root, 'app');
+  AppExe := TPath.Combine(AppDir, 'App.exe');
+  LockedPath := TPath.Combine(AppDir, 'locked.txt');
+  StageDir := TPath.Combine(Root, 'stage');
+  SourceDir := TPath.Combine(StageDir, 'payload');
+  ScriptPath := TPath.Combine(StageDir, 'apply.cmd');
+  ResultKey := NewTestResultKey;
+  TDirectory.CreateDirectory(AppDir);
+  TDirectory.CreateDirectory(SourceDir);
+  try
+    TFile.WriteAllText(AppExe, 'A');
+    TFile.WriteAllText(LockedPath, 'A locked');
+    TFile.WriteAllText(TPath.Combine(SourceDir, 'App.exe'), 'B');
+    TFile.WriteAllText(TPath.Combine(SourceDir, 'locked.txt'), 'B locked');
+    Script := BuildApplyScript(AppExe, SourceDir, AppDir,
+      ['App.exe', 'locked.txt'], nil, 0, 120, ResultKey, '2.0.0.0');
+    Script := StringReplace(Script, 'start "" "', 'rem test restart "', [rfReplaceAll]);
+    // Inject a failure into the executable restore step.
+    RestoreRename := Format('ren "%s.old" "App.exe" || goto RESTORE_FAILED', [AppExe]);
+    Assert.IsTrue(Pos(RestoreRename, Script) > 0);
+    Script := StringReplace(Script, RestoreRename,
+      'cmd /c exit 1 || goto RESTORE_FAILED', []);
+    TFile.WriteAllBytes(ScriptPath, TEncoding.UTF8.GetBytes(Script));
+
+    LockedFile := TFileStream.Create(LockedPath, fmOpenRead or fmShareDenyWrite);
+    try
+      ExitCode := RunBatchScript(ScriptPath, Output);
+    finally
+      LockedFile.Free;
+    end;
+    Assert.AreEqual<DWORD>(2, ExitCode, Output);
+    Assert.IsTrue(ReadApplyResult(ResultKey, ApplyResult, True), Output);
+    Assert.AreEqual(Ord(aoRestoreFailed), Ord(ApplyResult.Outcome));
+    Assert.IsTrue(SameText(StageDir, ApplyResult.RecoveryPath), ApplyResult.RecoveryPath);
+    Assert.IsTrue(TDirectory.Exists(TPath.Combine(StageDir, 'backup')));
+    Assert.IsFalse(TDirectory.Exists(SourceDir));
+    Assert.AreEqual('A', TFile.ReadAllText(AppExe + '.old'));
+    Assert.IsTrue(Pos('previous version could not be fully restored',
+      ApplyResultMessage(ApplyResult)) > 0);
+  finally
+    DeleteApplyResult(ResultKey);
+    TDirectory.Delete(Root, True);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.ApplyScriptRejectsUnsafeResultKeyAndVersion;
+var
+  Value: string;
+begin
+  for Value in TArray<string>.Create('Software\"x', 'Software\%TEMP%',
+    '\Software\x', 'Software\x\', 'Software\\x', 'Software x', 'HKCU\a&b') do
+    Assert.WillRaise(
+      procedure
+      begin
+        BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
+          ['App.exe'], nil, 0, 120, Value, '');
+      end,
+      EArgumentException, Value);
+  for Value in TArray<string>.Create('1.0" & calc', '1.0 ', '%1') do
+    Assert.WillRaise(
+      procedure
+      begin
+        BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
+          ['App.exe'], nil, 0, 120, 'Software\Vittix', Value);
+      end,
+      EArgumentException, Value);
+  Assert.IsTrue(Pos('reg add "HKCU\Software\Vittix_Test-1" /v Version /t REG_SZ /d "1.2.3.4"',
+    BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
+      ['App.exe'], nil, 0, 120, 'Software\Vittix_Test-1', '1.2.3.4')) > 0);
+  Assert.AreEqual(0, Pos('reg ', BuildApplyScript('C:\App\App.exe',
+    'C:\Stage\extract', 'C:\App', ['App.exe'], nil)));
+end;
+
+procedure TVittixAutoUpdaterTests.ApplyResultReaderParsesAndClearsResults;
+var
+  Key: string;
+  Registry: TRegistry;
+  ApplyResult: TApplyResult;
+
+  procedure WriteKey(Code: Integer; const Version, RecoveryPath: string);
+  begin
+    Registry := TRegistry.Create;
+    try
+      Registry.RootKey := HKEY_CURRENT_USER;
+      Assert.IsTrue(Registry.OpenKey(Key, True));
+      Registry.WriteInteger('Code', Code);
+      if Version <> '' then
+        Registry.WriteString('Version', Version);
+      if RecoveryPath <> '' then
+        Registry.WriteString('RecoveryPath', RecoveryPath);
+    finally
+      Registry.Free;
+    end;
+  end;
+
+begin
+  Key := NewTestResultKey;
+  try
+    Assert.IsFalse(ReadApplyResult(Key, ApplyResult, True));
+    Assert.IsFalse(ReadApplyResult('', ApplyResult, True));
+
+    WriteKey(Ord(aoRestoreFailed), '3.1.0.0', 'C:\Recovery');
+    Assert.IsTrue(ReadApplyResult(Key, ApplyResult, False));
+    Assert.AreEqual(Ord(aoRestoreFailed), Ord(ApplyResult.Outcome));
+    Assert.AreEqual('3.1.0.0', ApplyResult.TargetVersion);
+    Assert.AreEqual('C:\Recovery', ApplyResult.RecoveryPath);
+    // Without deletion the result is still there.
+    Assert.IsTrue(ReadApplyResult(Key, ApplyResult, True));
+    Assert.IsFalse(ReadApplyResult(Key, ApplyResult, True));
+
+    // Unknown outcome codes are rejected and cleared.
+    WriteKey(Ord(High(TApplyOutcome)) + 1, '', '');
+    Assert.IsFalse(ReadApplyResult(Key, ApplyResult, True));
+    Registry := TRegistry.Create(KEY_READ);
+    try
+      Registry.RootKey := HKEY_CURRENT_USER;
+      Assert.IsFalse(Registry.KeyExists(Key));
+    finally
+      Registry.Free;
+    end;
+
+    ApplyResult := Default(TApplyResult);
+    ApplyResult.Outcome := aoNotApplied;
+    ApplyResult.TargetVersion := '2.0.0.0';
+    Assert.AreEqual(
+      'Update to version 2.0.0.0 was not installed because the application did not close in time',
+      ApplyResultMessage(ApplyResult));
+  finally
+    DeleteApplyResult(Key);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.StaleStagingSweepRemovesOnlyOldUnprotectedDirectories;
+var
+  Base, Stale, Recovery, OtherName, Unrelated: string;
+begin
+  Base := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  Stale := TPath.Combine(Base, 'VittixAutoUpdater-' + StringOfChar('a', 32));
+  Recovery := TPath.Combine(Base, 'VittixAutoUpdater-' + StringOfChar('b', 32));
+  OtherName := TPath.Combine(Base, 'VittixAutoUpdater-notastagingdirectory');
+  Unrelated := TPath.Combine(Base, 'SomeOtherApp');
+  try
+    TDirectory.CreateDirectory(TPath.Combine(Stale, 'payload'));
+    TFile.WriteAllText(TPath.Combine(Stale, 'payload\App.exe'), 'x');
+    TDirectory.CreateDirectory(TPath.Combine(Recovery, 'backup'));
+    TDirectory.CreateDirectory(OtherName);
+    TDirectory.CreateDirectory(Unrelated);
+    Sleep(50);
+
+    // Recent directories are kept.
+    Assert.AreEqual(0, SweepStaleStagingDirectories(Base, 3600));
+    Assert.IsTrue(TDirectory.Exists(Stale));
+    Assert.AreEqual(0, SweepStaleStagingDirectories(Base, -1));
+
+    Assert.AreEqual(1, SweepStaleStagingDirectories(Base, 0));
+    Assert.IsFalse(TDirectory.Exists(Stale));
+    Assert.IsTrue(TDirectory.Exists(Recovery), 'Recovery backups must be kept');
+    Assert.IsTrue(TDirectory.Exists(OtherName));
+    Assert.IsTrue(TDirectory.Exists(Unrelated));
+  finally
+    TDirectory.Delete(Base, True);
   end;
 end;
 

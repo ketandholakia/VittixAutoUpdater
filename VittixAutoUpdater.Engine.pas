@@ -36,10 +36,27 @@ function IsManifestRollbackAllowed(const CandidateVersion: TAppVersion;
   out ErrorMessage: string; LegacyCandidateIssuedAt: Int64 = -1): Boolean;
 function RollbackExecutable(const CurrentExe: string): Boolean;
 function BuildBatchCopyCommand(const SourcePath, DestinationPath: string): string;
+// When WaitProcessId is nonzero, the script waits up to WaitTimeoutSeconds
+// for that process to exit before it renames or copies any file. Windows lets
+// a running executable be renamed, so the rename alone does not prove exit.
+// When ResultKey is set, the script records its outcome under
+// HKEY_CURRENT_USER\ResultKey before it restarts the application. Read it
+// with ReadApplyResult.
 function BuildApplyScript(const AppExe, SourcePath, AppDir: string;
-  const PayloadFiles, PreserveFiles: TArray<string>): string;
+  const PayloadFiles, PreserveFiles: TArray<string>;
+  WaitProcessId: Cardinal = 0;
+  WaitTimeoutSeconds: Integer = 120;
+  const ResultKey: string = '';
+  const TargetVersion: string = ''): string;
+function ApplyResultKeyName(const ExePath: string): string;
+function ReadApplyResult(const KeyName: string; out ApplyResult: TApplyResult;
+  DeleteAfterRead: Boolean): Boolean;
+procedure DeleteApplyResult(const KeyName: string);
+function ApplyResultMessage(const ApplyResult: TApplyResult): string;
 
 const
+  ApplyHelperExitTimeoutSeconds = 120;
+  StaleStagingAgeSeconds = 7 * 24 * 60 * 60;
   UnsupportedUncInstall = 'Updates from UNC or extended Windows paths are not supported. Use a writable local installation.';
   UnsupportedNetworkInstall = 'Updates from network drives are not supported. Install under %LOCALAPPDATA%\Programs\<AppName>.';
 
@@ -69,6 +86,7 @@ type
     FHasCurrentVersion: Boolean;
     FState: TUpdateState;
     FDownloadedFile: string;
+    FDownloadedVersion: TAppVersion;
     FExtractPath: string;
     FStagingPath: string;
     FStagingBase: string;
@@ -138,6 +156,13 @@ type
       out ErrorMessage: string): Boolean; overload;
     function ApplyUpdate: Boolean; overload;
     function ApplyUpdate(out ErrorMessage: string): Boolean; overload;
+
+    // Reads and clears the outcome the apply helper recorded for this
+    // installation. Call it once at startup; returns False if there is none.
+    function TakePreviousApplyResult(out ApplyResult: TApplyResult): Boolean;
+    // Removes staging directories left by interrupted updates that are older
+    // than StaleStagingAgeSeconds. The constructor calls it once.
+    function CleanupStaleStaging: Integer;
 
     procedure Cancel;
     function Rollback: Boolean;
@@ -686,22 +711,132 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
+function InstallIdentityHash(const ExePath: string): string;
+var
+  Hash: THashSHA2;
+begin
+  Hash := THashSHA2.Create(SHA256);
+  Hash.Update(TEncoding.UTF8.GetBytes(LowerCase(ExpandFileName(ExePath))));
+  Result := BytesToHex(Hash.HashAsBytes);
+end;
+{$ENDIF}
+
+function ApplyResultKeyName(const ExePath: string): string;
+begin
+{$IFDEF MSWINDOWS}
+  Result := 'Software\VittixAutoUpdater\ApplyResult\' + InstallIdentityHash(ExePath);
+{$ELSE}
+  Result := '';
+{$ENDIF}
+end;
+
+function ReadApplyResult(const KeyName: string; out ApplyResult: TApplyResult;
+  DeleteAfterRead: Boolean): Boolean;
+{$IFDEF MSWINDOWS}
+var
+  Registry: TRegistry;
+  Code: Integer;
+{$ENDIF}
+begin
+  Result := False;
+  ApplyResult := Default(TApplyResult);
+{$IFDEF MSWINDOWS}
+  if KeyName = '' then
+    Exit;
+  Registry := TRegistry.Create(KEY_READ);
+  try
+    try
+      Registry.RootKey := HKEY_CURRENT_USER;
+      if not Registry.OpenKeyReadOnly(KeyName) then
+        Exit;
+      if Registry.ValueExists('Code') and
+         (Registry.GetDataType('Code') = rdInteger) then
+      begin
+        Code := Registry.ReadInteger('Code');
+        if (Code >= Ord(Low(TApplyOutcome))) and
+           (Code <= Ord(High(TApplyOutcome))) then
+        begin
+          ApplyResult.Outcome := TApplyOutcome(Code);
+          if Registry.ValueExists('Version') then
+            ApplyResult.TargetVersion := Registry.ReadString('Version');
+          if Registry.ValueExists('RecoveryPath') then
+            ApplyResult.RecoveryPath := Registry.ReadString('RecoveryPath');
+          Result := True;
+        end;
+      end;
+      Registry.CloseKey;
+    except
+      Result := False;
+    end;
+  finally
+    Registry.Free;
+  end;
+  // Remove malformed results too, so they are not reported on every start.
+  if DeleteAfterRead then
+    DeleteApplyResult(KeyName);
+{$ENDIF}
+end;
+
+procedure DeleteApplyResult(const KeyName: string);
+{$IFDEF MSWINDOWS}
+var
+  Registry: TRegistry;
+{$ENDIF}
+begin
+{$IFDEF MSWINDOWS}
+  if KeyName = '' then
+    Exit;
+  Registry := TRegistry.Create(KEY_WRITE);
+  try
+    try
+      Registry.RootKey := HKEY_CURRENT_USER;
+      if Registry.KeyExists(KeyName) then
+        Registry.DeleteKey(KeyName);
+    except
+      // A stale result is harmless; the next helper run replaces it.
+    end;
+  finally
+    Registry.Free;
+  end;
+{$ENDIF}
+end;
+
+function ApplyResultMessage(const ApplyResult: TApplyResult): string;
+var
+  Target: string;
+begin
+  if ApplyResult.TargetVersion <> '' then
+    Target := ' to version ' + ApplyResult.TargetVersion
+  else
+    Target := '';
+  case ApplyResult.Outcome of
+    aoApplied:
+      Result := 'Update' + Target + ' installed successfully';
+    aoNotApplied:
+      Result := 'Update' + Target +
+        ' was not installed because the application did not close in time';
+    aoRolledBack:
+      Result := 'Update' + Target +
+        ' failed and the previous version was restored';
+  else
+    Result := 'Update' + Target +
+      ' failed and the previous version could not be fully restored. ' +
+      'Reinstall the application. Backup files: ' + ApplyResult.RecoveryPath;
+  end;
+end;
+
+{$IFDEF MSWINDOWS}
 function PersistManifestRollbackFloor(const Manifest: TUpdateManifest;
   out ErrorMessage: string): Boolean;
 var
   Registry: TRegistry;
-  Identity, KeyName, Stored, NewState: string;
+  KeyName, Stored, NewState: string;
   NewIssuedAt: Int64;
-  Hash: THashSHA2;
-  Digest: TBytes;
 begin
   Result := False;
   ErrorMessage := '';
-  Identity := LowerCase(ExpandFileName(ParamStr(0)));
-  Hash := THashSHA2.Create(SHA256);
-  Hash.Update(TEncoding.UTF8.GetBytes(Identity));
-  Digest := Hash.HashAsBytes;
-  KeyName := 'Software\VittixAutoUpdater\TrustState\' + BytesToHex(Digest);
+  KeyName := 'Software\VittixAutoUpdater\TrustState\' +
+    InstallIdentityHash(ParamStr(0));
 {$IFDEF VITTIX_TEST_REGISTRY}
   if GRollbackRegistryTestScope <> '' then
     KeyName := GRollbackRegistryTestScope;
@@ -759,7 +894,9 @@ begin
 end;
 
 function BuildApplyScript(const AppExe, SourcePath, AppDir: string;
-  const PayloadFiles, PreserveFiles: TArray<string>): string;
+  const PayloadFiles, PreserveFiles: TArray<string>;
+  WaitProcessId: Cardinal; WaitTimeoutSeconds: Integer;
+  const ResultKey, TargetVersion: string): string;
 var
   Lines, Backup, Install, Restore: TStringList;
   ExeName, Stage, BackupRoot, Entry, PreservedPath, Destination, Source,
@@ -789,7 +926,49 @@ var
     Commands.Add(Format('if not exist "%s\" %s', [BatchPath(Path), OnFailure]));
   end;
 
+  procedure WriteResult(const Code: string; IncludeRecoveryPath: Boolean);
+  var
+    Key: string;
+  begin
+    if ResultKey = '' then
+      Exit;
+    Key := 'HKCU\' + ResultKey;
+    Lines.Add(Format('reg delete "%s" /f >nul 2>nul', [Key]));
+    Lines.Add(Format('reg add "%s" /v Code /t REG_DWORD /d %s /f >nul 2>nul',
+      [Key, Code]));
+    if TargetVersion <> '' then
+      Lines.Add(Format('reg add "%s" /v Version /t REG_SZ /d "%s" /f >nul 2>nul',
+        [Key, TargetVersion]));
+    if IncludeRecoveryPath then
+      Lines.Add(Format('reg add "%s" /v RecoveryPath /t REG_SZ /d "%s" /f >nul 2>nul',
+        [Key, BatchPath(Stage)]));
+  end;
+
+  procedure CleanupStage(RemoveBackup: Boolean);
+  begin
+    Lines.Add(Format('if exist "%0:s" del "%0:s"', [BatchPath(Stage + 'package.zip')]));
+    Lines.Add(Format('rd /s /q "%s" 2>nul', [BatchPath(SourcePath)]));
+    if RemoveBackup then
+      Lines.Add(Format('rd /s /q "%s" 2>nul', [BatchPath(BackupRoot)]));
+  end;
+
+  procedure RequireTokenChars(const Value, Allowed, Name: string);
+  var
+    C: Char;
+  begin
+    for C in Value do
+      if Pos(C, Allowed) = 0 then
+        raise EArgumentException.CreateFmt('%s contains an unsupported character', [Name]);
+  end;
+
 begin
+  RequireTokenChars(ResultKey,
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-\', 'ResultKey');
+  if (ResultKey <> '') and ((ResultKey[1] = '\') or
+     (ResultKey[Length(ResultKey)] = '\') or (Pos('\\', ResultKey) > 0)) then
+    raise EArgumentException.Create('ResultKey is not a valid registry path');
+  RequireTokenChars(TargetVersion, '0123456789.', 'TargetVersion');
+
   SetLength(PreservedDestinations, Length(PreserveFiles));
   for I := 0 to High(PreserveFiles) do
   begin
@@ -814,7 +993,27 @@ begin
     Lines.Add('setlocal DisableDelayedExpansion');
     Lines.Add('set VAU_RESTORE_FAILED=');
     Lines.Add('set VAU_LAST=-1');
+    Lines.Add('set VAU_CODE=' + IntToStr(Ord(aoNotApplied)));
     Lines.Add('set RETRIES=0');
+    if WaitProcessId <> 0 then
+    begin
+      if WaitTimeoutSeconds < 1 then
+        raise EArgumentOutOfRangeException.Create(
+          'WaitTimeoutSeconds must be positive');
+      // The CSV row quotes the PID, so the match is exact and does not depend
+      // on the localized "no tasks" message. A reused PID only delays the
+      // update until the timeout, which leaves the installation unchanged.
+      Lines.Add('set VAU_WAITED=0');
+      Lines.Add(':WAITEXIT');
+      Lines.Add(Format('tasklist /FI "PID eq %0:d" /NH /FO CSV 2>nul | ' +
+        'find """%0:d""" >nul', [WaitProcessId]));
+      Lines.Add('if errorlevel 1 goto WAITLOOP');
+      Lines.Add('set /a VAU_WAITED+=1');
+      Lines.Add(Format('if %%VAU_WAITED%% GEQ %d goto RENAME_FAILED',
+        [WaitTimeoutSeconds]));
+      Lines.Add('timeout /t 1 /nobreak >nul');
+      Lines.Add('goto WAITEXIT');
+    end;
     Lines.Add(':WAITLOOP');
     Lines.Add(Format('if exist "%s.old\" goto RENAME_FAILED', [BatchPath(AppExe)]));
     Lines.Add(Format('del /f /q "%s.old" 2>nul', [BatchPath(AppExe)]));
@@ -896,22 +1095,40 @@ begin
     Lines.AddStrings(Backup);
     Lines.AddStrings(Install);
     Lines.Add(Format('if not exist "%s" goto COPY_FAILED', [BatchPath(AppExe)]));
+    // Record the outcome before the restarted application can look for it.
+    WriteResult(IntToStr(Ord(aoApplied)), False);
     Lines.Add(Format('start "" "%s"', [BatchPath(AppExe)]));
-    Lines.Add(Format('if exist "%0:s" del "%0:s"', [BatchPath(Stage + 'package.zip')]));
-    Lines.Add(Format('rd /s /q "%s"', [BatchPath(SourcePath)]));
-    Lines.Add(Format('rd /s /q "%s"', [BatchPath(BackupRoot)]));
-    // Leave the batch context before removing its source file.
-    Lines.Add('(goto) 2>nul & del "%~f0" & exit /b 0');
+    CleanupStage(True);
+    // Leave the batch context before removing its source file and the then
+    // empty staging directory.
+    Lines.Add(Format('(goto) 2>nul & del "%%~f0" & rd "%s" 2>nul & exit /b 0',
+      [BatchPath(Stage)]));
+
     Lines.Add(':COPY_FAILED');
+    Lines.Add('set VAU_CODE=' + IntToStr(Ord(aoRolledBack)));
     Lines.Add(Format('if exist "%0:s" del /f /q "%0:s" 2>nul', [BatchPath(AppExe)]));
     Lines.AddStrings(Restore);
     Lines.Add(':RESTORE_EXE');
-    Lines.Add(Format('ren "%s.old" "%s" || exit /b 2',
+    Lines.Add(Format('ren "%s.old" "%s" || goto RESTORE_FAILED',
       [BatchPath(AppExe), BatchPath(ExeName)]));
-    Lines.Add('if defined VAU_RESTORE_FAILED exit /b 2');
+    Lines.Add('if defined VAU_RESTORE_FAILED goto RESTORE_FAILED');
+    WriteResult('%VAU_CODE%', False);
     Lines.Add(Format('start "" "%s"', [BatchPath(AppExe)]));
+    Lines.Add('goto CLEANUP_FAILED');
+
     Lines.Add(':RENAME_FAILED');
-    Lines.Add('exit /b 1');
+    // Nothing in the installation was changed.
+    WriteResult(IntToStr(Ord(aoNotApplied)), False);
+    Lines.Add(':CLEANUP_FAILED');
+    CleanupStage(True);
+    Lines.Add(Format('(goto) 2>nul & del "%%~f0" & rd "%s" 2>nul & exit /b 1',
+      [BatchPath(Stage)]));
+
+    Lines.Add(':RESTORE_FAILED');
+    // Keep the backup and this staging directory for manual recovery.
+    WriteResult(IntToStr(Ord(aoRestoreFailed)), True);
+    CleanupStage(False);
+    Lines.Add('exit /b 2');
     Result := Lines.Text;
   finally
     Restore.Free;
@@ -1095,6 +1312,27 @@ begin
   PrepareCancellation;
 
   ReadCurrentVersion(ParamStr(0));
+  CleanupStaleStaging;
+end;
+
+function TUpdateEngine.TakePreviousApplyResult(
+  out ApplyResult: TApplyResult): Boolean;
+begin
+  Result := ReadApplyResult(ApplyResultKeyName(ParamStr(0)), ApplyResult, True);
+end;
+
+function TUpdateEngine.CleanupStaleStaging: Integer;
+begin
+  Result := 0;
+{$IFDEF MSWINDOWS}
+  try
+    Result := SweepStaleStagingDirectories(
+      GetPrivateStagingBase(FConfig.TempFolder), StaleStagingAgeSeconds);
+  except
+    // Cleanup is best effort; an invalid staging root is reported when an
+    // update actually needs it.
+  end;
+{$ENDIF}
 end;
 
 procedure TUpdateEngine.ReadCurrentVersion(const FileName: string);
@@ -1685,6 +1923,7 @@ begin
 
     try
       FDownloadedFile := GetTempZipFile;
+      FDownloadedVersion := Manifest.Version;
 
       Result :=
         FNetwork.DownloadFile(
@@ -2160,7 +2399,9 @@ begin
         FStagingPath := '';
         FStagingBase := '';
   {$ENDIF}
-        SetState(usComplete, 'Update installed successfully');
+        // The helper reports the real outcome on the next start; see
+        // TakePreviousApplyResult.
+        SetState(usComplete, 'Installing update after the application closes...');
   {$IFDEF MSWINDOWS}
         if FRestartAfterInstall then
         begin
@@ -2216,7 +2457,7 @@ var
   UpdateFiles, PayloadFiles: TArray<string>;
   I, SourcePrefixLength: Integer;
   UpdateFile, Destination, ExistingPath: string;
-  AppExe, NewExe, AppDir, ErrorMsg: string;
+  AppExe, NewExe, AppDir, ErrorMsg, ResultKey, TargetVersion: string;
   TempName: array[0..MAX_PATH] of Char;
   CanWriteAppDir: Boolean;
   BackupAttributes: DWORD;
@@ -2268,13 +2509,6 @@ begin
       raise EFileSystemException.CreateFmt('Unsafe install destination: %s', [Destination]);
   end;
 
-  if not CreateExclusiveStagingFile(BatchFile) then
-    raise EFileSystemException.CreateFmt(
-      'Could not exclusively create update helper "%s" (Windows error %d)',
-      [BatchFile, GetLastError]);
-  TFile.WriteAllBytes(BatchFile, TEncoding.UTF8.GetBytes(
-    BuildApplyScript(AppExe, SourcePath, AppDir, PayloadFiles, FConfig.PreserveFiles)));
-
   CanWriteAppDir := GetTempFileName(
     PChar(IncludeTrailingPathDelimiter(AppDir)), 'vau', 0, TempName) <> 0;
   if CanWriteAppDir then
@@ -2283,6 +2517,23 @@ begin
   if not CanWriteAppDir then
     raise EFileSystemException.Create(
       'Install location not writable; a signed elevated helper is required');
+
+  if not CreateExclusiveStagingFile(BatchFile) then
+    raise EFileSystemException.CreateFmt(
+      'Could not exclusively create update helper "%s" (Windows error %d)',
+      [BatchFile, GetLastError]);
+
+  if FDownloadedVersion.IsValid then
+    TargetVersion := FDownloadedVersion.ToString
+  else
+    TargetVersion := '';
+  ResultKey := ApplyResultKeyName(AppExe);
+  TFile.WriteAllBytes(BatchFile, TEncoding.UTF8.GetBytes(
+    BuildApplyScript(AppExe, SourcePath, AppDir, PayloadFiles,
+      FConfig.PreserveFiles, GetCurrentProcessId,
+      ApplyHelperExitTimeoutSeconds, ResultKey, TargetVersion)));
+  // Do not let an older outcome be mistaken for this attempt's.
+  DeleteApplyResult(ResultKey);
 
   // TODO: replace this non-elevated batch with a dedicated signed helper.
   if ShellExecute(0, 'open',

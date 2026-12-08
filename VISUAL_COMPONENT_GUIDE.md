@@ -244,8 +244,31 @@ type
     
     // Settings button clicked
     property OnSettingsClick: TNotifyEvent;
+
+    // Outcome of the previous update, raised once after the form loads
+    property OnPreviousApplyResult: TPreviousApplyResultEvent;
   end;
 ```
+
+`OnUpdateComplete` fires when the apply helper starts, before any file is
+replaced. The helper records the real outcome, and the component reports it
+through `OnPreviousApplyResult` when the restarted application loads:
+
+```pascal
+procedure TMainForm.UpdaterUIPreviousApplyResult(Sender: TObject;
+  const ApplyResult: TApplyResult);
+begin
+  if ApplyResult.Outcome <> aoApplied then
+    MessageDlg(ApplyResultMessage(ApplyResult), mtWarning, [mbOK], 0);
+end;
+```
+
+`ApplyResult.Outcome` is `aoApplied`, `aoNotApplied` (the application did not
+close within 120 seconds), `aoRolledBack`, or `aoRestoreFailed`. For
+`aoRestoreFailed`, `ApplyResult.RecoveryPath` names the staging directory that
+keeps the backup. Without a handler, the status label shows the outcome.
+Applications that create `TUpdateEngine` directly call
+`Engine.TakePreviousApplyResult` at startup instead.
 
 ### Thread affinity and diagnostics
 
@@ -640,7 +663,7 @@ end;
 
 ## Best Practices
 
-1. **Always handle the OnUpdateComplete event** to notify users of success/failure
+1. **Handle OnUpdateComplete and OnPreviousApplyResult** to notify users of success or failure. Only OnPreviousApplyResult reports whether files were replaced.
 2. **Provide user control** over when updates are installed
 3. **Save user preferences** for update behavior
 4. **Test with various network conditions** including slow connections and proxies

@@ -22,6 +22,8 @@ type
     var Decision: Boolean) of object;
   TUpdateCompleteEvent = procedure(Sender: TObject; Success: Boolean;
     const ErrorMessage: string) of object;
+  TPreviousApplyResultEvent = procedure(Sender: TObject;
+    const ApplyResult: TApplyResult) of object;
 
   IProgressCancelState = interface
     ['{31E669D2-2F04-40A7-B7D6-6A4335AEAEF7}']
@@ -30,9 +32,11 @@ type
   end;
 
   TQueuedUIEventKind = (queState, queProgress, queCheckComplete,
-    queDownloadComplete, queInstallComplete, queDecisionResult);
+    queDownloadComplete, queInstallComplete, queDecisionResult,
+    quePreviousApplyResult);
   TQueuedUIEvent = record
     Kind: TQueuedUIEventKind;
+    ApplyResult: TApplyResult;
     State: TUpdateState;
     Text: string;
     BytesReceived: Int64;
@@ -116,6 +120,7 @@ type
     FOnUpdateDecision: TUpdateDecisionEvent;
     FOnUpdateComplete: TUpdateCompleteEvent;
     FOnSettingsClick: TNotifyEvent;
+    FOnPreviousApplyResult: TPreviousApplyResultEvent;
 
     // Property setters
     procedure SetUIStyle(const Value: TUpdateUIStyle);
@@ -160,6 +165,7 @@ type
     procedure UpdateMemoScrollBars;
     procedure QueueUIEvent(const Event: TQueuedUIEvent; Defer: Boolean = False);
     procedure DispatchUIEvent;
+    procedure ReportPreviousApplyResult;
 
   protected
     procedure Loaded; override;
@@ -216,6 +222,10 @@ type
     property OnUpdateDecision: TUpdateDecisionEvent read FOnUpdateDecision write FOnUpdateDecision;
     property OnUpdateComplete: TUpdateCompleteEvent read FOnUpdateComplete write FOnUpdateComplete;
     property OnSettingsClick: TNotifyEvent read FOnSettingsClick write FOnSettingsClick;
+    // Fires once after the form loads when the last update's helper recorded
+    // an outcome. Without a handler, the status label shows the outcome.
+    property OnPreviousApplyResult: TPreviousApplyResultEvent
+      read FOnPreviousApplyResult write FOnPreviousApplyResult;
   end;
 
 procedure Register;
@@ -869,6 +879,8 @@ procedure TVittixAutoUpdaterUI.Loaded;
 begin
   inherited;
   InitializeUI;
+  if not (csDesigning in ComponentState) then
+    ReportPreviousApplyResult;
   if not FCreatingUI then
   begin
     if FUIInitialized then
@@ -1179,7 +1191,25 @@ begin
     queDecisionResult:
       if Event.CancelState.IsCancelled and (FButtonStyle = ubsAutomatic) then
         DownloadUpdate;
+
+    quePreviousApplyResult:
+      if Assigned(FOnPreviousApplyResult) then
+        FOnPreviousApplyResult(Self, Event.ApplyResult)
+      else if Assigned(FStatusLabel) then
+        FStatusLabel.Caption := ApplyResultMessage(Event.ApplyResult);
   end;
+end;
+
+procedure TVittixAutoUpdaterUI.ReportPreviousApplyResult;
+var
+  Event: TQueuedUIEvent;
+begin
+  Event := Default(TQueuedUIEvent);
+  if not FEngine.TakePreviousApplyResult(Event.ApplyResult) then
+    Exit;
+  Event.Kind := quePreviousApplyResult;
+  // Deliver after the form has finished creating.
+  QueueUIEvent(Event, True);
 end;
 
 procedure TVittixAutoUpdaterUI.OnEngineStateChange(Sender: TObject;
