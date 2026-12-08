@@ -24,6 +24,7 @@ type
     [Test] procedure NetworkFailureModesCleanPrivateStaging;
     [Test] procedure TimeoutCleansPrivateStaging;
     [Test] procedure RegistryCorruptionAndAccessFailureFailClosed;
+    [Test] procedure RollbackFloorUpdateWaitsForOtherProcessLock;
     [Test] procedure VclComponentStreamsConfigAndDeliversEventsOnMainThread;
     [Test] procedure VisualComponentLoadsLegacyConfigData;
     [Test] procedure VclComponentSupportsDataModuleOwnershipAndRepeatedChecks;
@@ -1239,6 +1240,89 @@ begin
     SetRollbackRegistryTestScope('');
     SetRollbackRegistryTestAccessFailure(False);
     DeleteTestRegistryScope(Scope);
+    Server.Free;
+    Key.Free;
+  end;
+end;
+
+procedure TVittixAutoUpdaterIntegrationTests.RollbackFloorUpdateWaitsForOtherProcessLock;
+var
+  Key: TTestSigningKey;
+  Server: TIntegrationHttpServer;
+  Scope, ErrorMessage, Floor: string;
+  Engine: TUpdateEngine;
+  Manifest: TUpdateManifest;
+  CheckResult: TUpdateCheckResult;
+  Holder: TThread;
+  Held, Release: TEvent;
+begin
+  Key := TTestSigningKey.Create;
+  Server := TIntegrationHttpServer.Create;
+  Scope := NewTestRegistryScope;
+  Held := TEvent.Create(nil, True, False, '');
+  Release := TEvent.Create(nil, True, False, '');
+  SetRollbackRegistryTestScope(Scope);
+  SetRollbackFloorLockTimeoutForTests(300);
+  Holder := nil;
+  try
+    DeleteTestRegistryScope(Scope);
+    SetSignedResponse(Server, Key, BuildManifest(Server, '2.0.0.0',
+      TTimeZone.Local.ToUniversalTime(Now)));
+
+    // Another holder of the same trust-state lock, as a second instance
+    // of the application would be.
+    Holder := TThread.CreateAnonymousThread(
+      procedure
+      var
+        Mutex: THandle;
+      begin
+        Mutex := CreateMutex(nil, True, PChar(RollbackFloorMutexNameForTests(Scope)));
+        try
+          Held.SetEvent;
+          Release.WaitFor(30000);
+          ReleaseMutex(Mutex);
+        finally
+          CloseHandle(Mutex);
+        end;
+      end);
+    Holder.FreeOnTerminate := False;
+    Holder.Start;
+    Assert.AreEqual<TWaitResult>(wrSignaled, Held.WaitFor(5000));
+
+    Engine := NewEngine(Server, Key.PublicKey);
+    try
+      CheckResult := CompleteEngineCheck(Engine, Manifest, ErrorMessage);
+      Assert.AreEqual<TUpdateCheckResult>(ucrError, CheckResult);
+      Assert.IsTrue(ErrorMessage.Contains('busy'), ErrorMessage);
+      Assert.IsFalse(ReadTestFloor(Scope, Floor), 'Floor was written without the lock');
+      Assert.AreEqual(0, Server.PackageRequests);
+    finally
+      Engine.Free;
+    end;
+
+    Release.SetEvent;
+    Holder.WaitFor;
+    Engine := NewEngine(Server, Key.PublicKey);
+    try
+      CheckResult := CompleteEngineCheck(Engine, Manifest, ErrorMessage);
+      Assert.AreEqual<TUpdateCheckResult>(ucrUpdateAvailable, CheckResult, ErrorMessage);
+      Assert.IsTrue(ReadTestFloor(Scope, Floor));
+      Assert.IsTrue(Floor.StartsWith('2.0.0.0|'), Floor);
+    finally
+      Engine.Free;
+    end;
+  finally
+    Release.SetEvent;
+    if Assigned(Holder) then
+    begin
+      Holder.WaitFor;
+      Holder.Free;
+    end;
+    SetRollbackFloorLockTimeoutForTests(10000);
+    SetRollbackRegistryTestScope('');
+    DeleteTestRegistryScope(Scope);
+    Release.Free;
+    Held.Free;
     Server.Free;
     Key.Free;
   end;

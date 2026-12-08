@@ -9,6 +9,9 @@ interface
 uses
   Classes, SysUtils;
 
+const
+  DefaultUserAgent = 'VittixAutoUpdater/1.0';
+
 type
   // ================================
   // Version record with strong parsing
@@ -398,7 +401,7 @@ begin
   Result.ConnectionTimeout := 30; // seconds
   Result.MaxRetries := 3;
   Result.MaxManifestAgeDays := 30;
-  Result.UserAgent := 'VittixAutoUpdater/1.0';
+  Result.UserAgent := DefaultUserAgent;
 
   Result.RequireChecksum := True;  // fail closed by default
   Result.RequireHttps := True;

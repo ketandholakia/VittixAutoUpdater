@@ -22,3 +22,7 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - With `VerifyAuthenticode` enabled, the engine now verifies `.bpl`, `.ocx`, `.cpl`, `.sys`, `.drv`, `.scr`, `.com`, and `.msi` files as well as `.exe` and `.dll`. Packages that ship unsigned Delphi runtime packages must sign them.
 - Signed manifests whose `issued_at` is up to 10 minutes in the future are accepted, so clients whose clocks run slightly behind accept freshly signed manifests.
 - `TUpdateManifest.Empty` no longer zeroes string fields with `FillChar`, which leaked the strings of the record it replaced.
+- Package entries that reach an existing install file or folder through an 8.3 short name, such as `MYAPP~1.EXE`, are refused before the apply helper is created.
+- Updates to the persistent rollback floor are serialized across processes with a per-installation mutex. A check that cannot take the lock within 10 seconds fails closed instead of possibly lowering the floor.
+- The default user agent is `VittixAutoUpdater/1.0` everywhere. An empty configured user agent now falls back to it instead of sending none.
+

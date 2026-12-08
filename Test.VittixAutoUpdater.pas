@@ -47,6 +47,8 @@ type
     [Test] procedure ManifestAgeRejectsStaleAndFutureDocuments;
     [Test] procedure AuthenticodeCoversSignedBinaryTypes;
     [Test] procedure EmptyManifestReleasesExistingStrings;
+    [Test] procedure ShortNameAliasesAreRejected;
+    [Test] procedure DefaultUserAgentNamesTheProduct;
     [Test] procedure ZipPathValidationAcceptsSafeEntry;
     [Test] procedure ZipPathValidationRejectsTraversalAndAbsoluteNames;
     [Test] procedure ZipPathValidationRejectsWindowsSpecialNames;
@@ -1142,6 +1144,58 @@ begin
   for Name in TArray<string>.Create('readme.txt', 'settings.ini',
     'App.exe.config', 'App.exe.bak', 'data.bin', 'noextension', 'bpl') do
     Assert.IsFalse(RequiresAuthenticodeVerification(Name), Name);
+end;
+
+procedure TVittixAutoUpdaterTests.ShortNameAliasesAreRejected;
+var
+  Root, AppDir, LongDir, LongFile, ShortPath, ShortLeaf: string;
+  Buffer: array[0..MAX_PATH] of Char;
+begin
+  Root := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  AppDir := TPath.Combine(Root, 'app');
+  LongDir := TPath.Combine(AppDir, 'Long Directory Name');
+  LongFile := TPath.Combine(LongDir, 'VeryLongApplicationName.exe');
+  TDirectory.CreateDirectory(LongDir);
+  try
+    TFile.WriteAllText(LongFile, 'x');
+    Assert.IsFalse(UsesShortNameAlias(AppDir, AppDir));
+    Assert.IsFalse(UsesShortNameAlias(AppDir, LongDir));
+    Assert.IsFalse(UsesShortNameAlias(AppDir, LongFile));
+    Assert.IsFalse(UsesShortNameAlias(AppDir + '\', UpperCase(LongFile)));
+    // Fail closed for missing paths and paths outside the root.
+    Assert.IsTrue(UsesShortNameAlias(AppDir, TPath.Combine(AppDir, 'missing.txt')));
+    Assert.IsTrue(UsesShortNameAlias(LongDir, AppDir));
+
+    // 8.3 names may be disabled on the test volume; check aliases when present.
+    if GetShortPathName(PChar(LongDir), Buffer, Length(Buffer)) > 0 then
+    begin
+      ShortLeaf := ExtractFileName(string(Buffer));
+      if not SameText(ShortLeaf, ExtractFileName(LongDir)) then
+        Assert.IsTrue(UsesShortNameAlias(AppDir, TPath.Combine(AppDir, ShortLeaf)));
+    end;
+    if GetShortPathName(PChar(LongFile), Buffer, Length(Buffer)) > 0 then
+    begin
+      ShortPath := TPath.Combine(LongDir, ExtractFileName(string(Buffer)));
+      if not SameText(ShortPath, LongFile) then
+        Assert.IsTrue(UsesShortNameAlias(AppDir, ShortPath));
+    end;
+  finally
+    TDirectory.Delete(Root, True);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.DefaultUserAgentNamesTheProduct;
+var
+  Network: TUpdateNetworkManager;
+begin
+  Assert.AreEqual('VittixAutoUpdater/1.0', DefaultUserAgent);
+  Assert.AreEqual(DefaultUserAgent, TUpdaterConfig.Default.UserAgent);
+  Network := TUpdateNetworkManager.Create;
+  try
+    Assert.AreEqual(DefaultUserAgent, Network.UserAgent);
+  finally
+    Network.Free;
+  end;
 end;
 
 procedure TVittixAutoUpdaterTests.EmptyManifestReleasesExistingStrings;

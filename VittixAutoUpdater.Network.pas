@@ -711,7 +711,7 @@ begin
   inherited Create;
     FConnectionTimeout := 30000; // 30 seconds
   FMaxRetries := 3;
-  FUserAgent := 'VI_CON-AutoUpdater/1.0';
+  FUserAgent := DefaultUserAgent;
   FProxy := '';
   FRequireHttps := True;
   FVerifyManifestSignature := True;

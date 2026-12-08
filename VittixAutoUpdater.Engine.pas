@@ -25,6 +25,10 @@ function IsSafeZipEntryPath(const DestinationPath, EntryName: string;
 // True for the executable code types Windows loads or installs, which must
 // carry a valid Authenticode signature when VerifyAuthenticode is enabled.
 function RequiresAuthenticodeVerification(const FileName: string): Boolean;
+// True when the part of the existing Path below RootDir differs from its long
+// form, that is, when it reaches a file through an 8.3 short name. Fails
+// closed when the long form cannot be determined.
+function UsesShortNameAlias(const RootDir, Path: string): Boolean;
 function VerifyAuthenticodeFile(const FileName: string): Boolean;
 function VerifyAuthenticodeFilePinned(const FileName: string;
   const PinnedThumbprints: TArray<string>): Boolean;
@@ -75,6 +79,8 @@ function CheckInstallLocation(const ExePath: string; out ErrorMessage: string;
 {$IFDEF VITTIX_TEST_REGISTRY}
 procedure SetRollbackRegistryTestScope(const KeyName: string);
 procedure SetRollbackRegistryTestAccessFailure(Value: Boolean);
+function RollbackFloorMutexNameForTests(const KeyName: string): string;
+procedure SetRollbackFloorLockTimeoutForTests(TimeoutMs: Cardinal);
 {$ENDIF}
 
 type
@@ -264,6 +270,9 @@ begin
     raise EAbort.Create('ZIP extraction cancelled');
 end;
 
+var
+  GRollbackFloorLockTimeoutMs: Cardinal = 10000;
+
 {$IFDEF VITTIX_TEST_REGISTRY}
 var
   GRollbackRegistryTestScope: string;
@@ -272,6 +281,20 @@ var
 procedure SetRollbackRegistryTestScope(const KeyName: string);
 begin
   GRollbackRegistryTestScope := KeyName;
+end;
+
+{$IFDEF MSWINDOWS}
+function RollbackFloorMutexName(const KeyName: string): string; forward;
+
+function RollbackFloorMutexNameForTests(const KeyName: string): string;
+begin
+  Result := RollbackFloorMutexName(KeyName);
+end;
+{$ENDIF}
+
+procedure SetRollbackFloorLockTimeoutForTests(TimeoutMs: Cardinal);
+begin
+  GRollbackFloorLockTimeoutMs := TimeoutMs;
 end;
 {$ENDIF}
 
@@ -829,12 +852,26 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
+function RollbackFloorMutexName(const KeyName: string): string;
+var
+  Hash: THashSHA2;
+begin
+  Hash := THashSHA2.Create(SHA256);
+  Hash.Update(TEncoding.UTF8.GetBytes(LowerCase(KeyName)));
+  Result := 'Local\VittixAutoUpdater-TrustState-' + BytesToHex(Hash.HashAsBytes);
+end;
+
+function PersistManifestRollbackFloorLocked(const KeyName: string;
+  const Manifest: TUpdateManifest; out ErrorMessage: string): Boolean; forward;
+
+// Serializes the read-check-write so two instances of the application cannot
+// interleave and leave a lower floor than either accepted.
 function PersistManifestRollbackFloor(const Manifest: TUpdateManifest;
   out ErrorMessage: string): Boolean;
 var
-  Registry: TRegistry;
-  KeyName, Stored, NewState: string;
-  NewIssuedAt: Int64;
+  KeyName: string;
+  Mutex: THandle;
+  WaitResult: DWORD;
 begin
   Result := False;
   ErrorMessage := '';
@@ -846,6 +883,41 @@ begin
   if GRollbackRegistryTestAccessFailure then
     KeyName := KeyName + '\' + StringOfChar('X', 1024);
 {$ENDIF}
+  Mutex := CreateMutex(nil, False, PChar(RollbackFloorMutexName(KeyName)));
+  if Mutex = 0 then
+  begin
+    ErrorMessage := Format('Could not lock persistent update trust state (Windows error %d).',
+      [GetLastError]);
+    Exit;
+  end;
+  try
+    WaitResult := WaitForSingleObject(Mutex, GRollbackFloorLockTimeoutMs);
+    // WAIT_ABANDONED: a previous holder exited without releasing. Each
+    // registry write is atomic, so the stored state is still consistent.
+    if (WaitResult <> WAIT_OBJECT_0) and (WaitResult <> WAIT_ABANDONED) then
+    begin
+      ErrorMessage := 'Persistent update trust state is busy in another process; try again.';
+      Exit;
+    end;
+    try
+      Result := PersistManifestRollbackFloorLocked(KeyName, Manifest, ErrorMessage);
+    finally
+      ReleaseMutex(Mutex);
+    end;
+  finally
+    CloseHandle(Mutex);
+  end;
+end;
+
+function PersistManifestRollbackFloorLocked(const KeyName: string;
+  const Manifest: TUpdateManifest; out ErrorMessage: string): Boolean;
+var
+  Registry: TRegistry;
+  Stored, NewState: string;
+  NewIssuedAt: Int64;
+begin
+  Result := False;
+  ErrorMessage := '';
   NewIssuedAt := Round(Manifest.IssuedAt * 86400);
   Registry := TRegistry.Create(KEY_READ or KEY_WRITE);
   try
@@ -1218,6 +1290,49 @@ begin
       Exit(True);
 end;
 
+function UsesShortNameAlias(const RootDir, Path: string): Boolean;
+{$IFDEF MSWINDOWS}
+  function LongForm(const Value: string; out LongValue: string): Boolean;
+  var
+    Needed, Written: DWORD;
+  begin
+    Needed := GetLongPathName(PChar(Value), nil, 0);
+    Result := Needed > 0;
+    if not Result then
+      Exit;
+    SetLength(LongValue, Needed);
+    Written := GetLongPathName(PChar(Value), PChar(LongValue), Needed);
+    Result := (Written > 0) and (Written < Needed);
+    if Result then
+      SetLength(LongValue, Written);
+  end;
+
+var
+  Root, Target, LongRoot, LongTarget, Relative, LongRelative: string;
+{$ENDIF}
+begin
+{$IFDEF MSWINDOWS}
+  Result := True;
+  Root := IncludeTrailingPathDelimiter(RootDir);
+  Target := ExcludeTrailingPathDelimiter(Path);
+  if SameText(Target, ExcludeTrailingPathDelimiter(RootDir)) then
+    Exit(False);
+  if not StartsText(Root, Target) then
+    Exit;
+  if not LongForm(ExcludeTrailingPathDelimiter(RootDir), LongRoot) or
+     not LongForm(Target, LongTarget) then
+    Exit;
+  LongRoot := IncludeTrailingPathDelimiter(LongRoot);
+  if not StartsText(LongRoot, LongTarget) then
+    Exit;
+  Relative := Copy(Target, Length(Root) + 1, MaxInt);
+  LongRelative := Copy(LongTarget, Length(LongRoot) + 1, MaxInt);
+  Result := not SameText(Relative, LongRelative);
+{$ELSE}
+  Result := False;
+{$ENDIF}
+end;
+
 function VerifyAuthenticodeFile(const FileName: string): Boolean;
 begin
   Result := VerifyAuthenticodeFilePinned(FileName, nil);
@@ -1544,7 +1659,10 @@ begin
   FNetwork.ConnectionTimeout := Value.ConnectionTimeout * 1000;
   FNetwork.MaxRetries := Value.MaxRetries;
   FNetwork.MaxManifestAgeDays := Value.MaxManifestAgeDays;
-  FNetwork.UserAgent := Value.UserAgent;
+  if Trim(Value.UserAgent) <> '' then
+    FNetwork.UserAgent := Value.UserAgent
+  else
+    FNetwork.UserAgent := DefaultUserAgent;
   FNetwork.RequireHttps := Value.RequireHttps;
   FNetwork.VerifyManifestSignatures := Value.VerifyManifestSignature;
   FNetwork.ManifestPublicKey := Value.ManifestPublicKey;
@@ -2523,6 +2641,11 @@ begin
       ExistingPath := ExtractFileDir(ExistingPath);
     if not IsPathWithoutReparsePoints(ExistingPath) then
       raise EFileSystemException.CreateFmt('Unsafe install destination: %s', [Destination]);
+    // An entry such as MYAPP~1.EXE could name the running executable or
+    // another protected file without matching its long name.
+    if UsesShortNameAlias(AppDir, ExistingPath) then
+      raise EFileSystemException.CreateFmt(
+        'Install destination uses a short (8.3) file name: %s', [PayloadFiles[I]]);
   end;
 
   CanWriteAppDir := GetTempFileName(

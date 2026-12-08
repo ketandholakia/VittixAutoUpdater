@@ -25,6 +25,11 @@ and remaining verification gaps. The original findings are in the
 | Authenticode checked only `.exe` and `.dll` | Fixed | `RequiresAuthenticodeVerification` also covers `.bpl`, `.ocx`, `.cpl`, `.sys`, `.drv`, `.scr`, `.com`, and `.msi`. Revocation checking remains off (`WTD_REVOKE_NONE`). | `AuthenticodeCoversSignedBinaryTypes` |
 | No clock skew allowance for `issued_at` | Fixed | `IsManifestWithinAge` accepts an `issued_at` up to `ManifestClockSkewMinutes` (10) ahead of the client clock. | `ManifestAgeRejectsStaleAndFutureDocuments` |
 | `TUpdateManifest.Empty` leaked strings | Fixed | `Empty` uses `Default(TUpdateManifest)` instead of `FillChar`. | `EmptyManifestReleasesExistingStrings` |
+| 8.3 short names bypassed install path checks | Fixed | `UsesShortNameAlias` compares each existing destination below the install directory with its long form, and the engine refuses a mismatch. | `ShortNameAliasesAreRejected` checks real aliases when the volume has 8.3 names. |
+| Rollback floor read-check-write could race | Fixed | A `Local\` mutex keyed by the trust-state key serializes the update. A lock timeout fails closed. The lock covers sessions of one user; the floor is per user. | `RollbackFloorUpdateWaitsForOtherProcessLock` holds the lock from another thread, not another process. |
+| Stale `VI_CON` user agent | Fixed | `DefaultUserAgent` is used by the configuration, the network manager, and when the configured value is empty. | `DefaultUserAgentNamesTheProduct` |
+| `.sig` URL keeps the manifest query string | Open, documented | The signature URL appends `.sig` to the manifest path and keeps its query. Presigned manifest URLs therefore need a matching presigned signature URL, which is not supported. | — |
+| Authenticode revocation not checked | Open | `WinVerifyTrust` runs with `WTD_REVOKE_NONE`. Enabling revocation needs a configuration decision because offline clients cannot reach revocation servers. | — |
 
 ## Windows package builds
 
