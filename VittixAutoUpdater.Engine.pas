@@ -30,8 +30,14 @@ function RequiresAuthenticodeVerification(const FileName: string): Boolean;
 // closed when the long form cannot be determined.
 function UsesShortNameAlias(const RootDir, Path: string): Boolean;
 function VerifyAuthenticodeFile(const FileName: string): Boolean;
+// With CheckRevocation, every certificate below the root must be confirmed
+// not revoked; an unreachable revocation server fails verification.
 function VerifyAuthenticodeFilePinned(const FileName: string;
-  const PinnedThumbprints: TArray<string>): Boolean;
+  const PinnedThumbprints: TArray<string>;
+  CheckRevocation: Boolean = False): Boolean;
+// The WINTRUST_DATA revocation settings VerifyAuthenticodeFilePinned uses.
+procedure GetAuthenticodeRevocationFlags(CheckRevocation: Boolean;
+  out RevocationChecks, ProviderFlags: Cardinal);
 function TryGetAuthenticodeThumbprint(const FileName: string;
   out Thumbprint: string): Boolean;
 function IsThumbprintPinned(const Thumbprint: string;
@@ -1338,8 +1344,31 @@ begin
   Result := VerifyAuthenticodeFilePinned(FileName, nil);
 end;
 
+procedure GetAuthenticodeRevocationFlags(CheckRevocation: Boolean;
+  out RevocationChecks, ProviderFlags: Cardinal);
+begin
+{$IFDEF MSWINDOWS}
+  if CheckRevocation then
+  begin
+    // Check every certificate except the trusted root, which is not
+    // revocable through CRLs or OCSP. An unreachable revocation server makes
+    // WinVerifyTrust fail, so verification fails closed.
+    RevocationChecks := WTD_REVOKE_WHOLECHAIN;
+    ProviderFlags := WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
+  end
+  else
+  begin
+    RevocationChecks := WTD_REVOKE_NONE;
+    ProviderFlags := 0;
+  end;
+{$ELSE}
+  RevocationChecks := 0;
+  ProviderFlags := 0;
+{$ENDIF}
+end;
+
 function VerifyAuthenticodeFilePinned(const FileName: string;
-  const PinnedThumbprints: TArray<string>): Boolean;
+  const PinnedThumbprints: TArray<string>; CheckRevocation: Boolean): Boolean;
 {$IFDEF MSWINDOWS}
 var
   FileInfo: WINTRUST_FILE_INFO;
@@ -1347,6 +1376,7 @@ var
   ActionId: TGUID;
   Status: LongInt;
   Thumbprint: string;
+  RevocationChecks, ProviderFlags: Cardinal;
 {$ENDIF}
 begin
 {$IFDEF MSWINDOWS}
@@ -1354,10 +1384,12 @@ begin
   FileInfo.cbStruct := SizeOf(FileInfo);
   FileInfo.pcwszFilePath := PWideChar(FileName);
 
+  GetAuthenticodeRevocationFlags(CheckRevocation, RevocationChecks, ProviderFlags);
   FillChar(TrustData, SizeOf(TrustData), 0);
   TrustData.cbStruct := SizeOf(TrustData);
   TrustData.dwUIChoice := WTD_UI_NONE;
-  TrustData.fdwRevocationChecks := WTD_REVOKE_NONE;
+  TrustData.fdwRevocationChecks := RevocationChecks;
+  TrustData.dwProvFlags := ProviderFlags;
   TrustData.dwUnionChoice := WTD_CHOICE_FILE;
   TrustData.pFile := @FileInfo;
   TrustData.dwStateAction := WTD_STATEACTION_VERIFY;
@@ -2616,10 +2648,12 @@ begin
   begin
     for UpdateFile in UpdateFiles do
       if RequiresAuthenticodeVerification(UpdateFile) and
-         not VerifyAuthenticodeFilePinned(
-           UpdateFile, FConfig.PinnedPublisherThumbprints) then
+         not VerifyAuthenticodeFilePinned(UpdateFile,
+           FConfig.PinnedPublisherThumbprints,
+           FConfig.CheckAuthenticodeRevocation) then
         raise EUpdaterException.CreateFmt(
-          'Authenticode or publisher pin verification failed: %s', [UpdateFile]);
+          'Authenticode, revocation, or publisher pin verification failed: %s',
+          [UpdateFile]);
   end;
 
   AppDir := ExcludeTrailingPathDelimiter(ExtractFilePath(AppExe));

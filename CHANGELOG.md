@@ -25,4 +25,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Package entries that reach an existing install file or folder through an 8.3 short name, such as `MYAPP~1.EXE`, are refused before the apply helper is created.
 - Updates to the persistent rollback floor are serialized across processes with a per-installation mutex. A check that cannot take the lock within 10 seconds fails closed instead of possibly lowering the floor.
 - The default user agent is `VittixAutoUpdater/1.0` everywhere. An empty configured user agent now falls back to it instead of sending none.
+- The settings dialog could not be created because its shared change handler was not published, so loading the form failed with "Error reading EditAppName.OnChange: Invalid property value".
 
+### Added
+
+- `TUpdaterConfig.CheckAuthenticodeRevocation`, off by default. With `VerifyAuthenticode`, it checks every certificate below the root for revocation and refuses the update when a revocation server cannot be reached. The settings dialog has a matching checkbox, and the component saves the option in configuration stream format version 5. Older streams load with the option off.

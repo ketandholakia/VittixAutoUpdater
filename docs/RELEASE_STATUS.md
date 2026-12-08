@@ -29,7 +29,8 @@ and remaining verification gaps. The original findings are in the
 | Rollback floor read-check-write could race | Fixed | A `Local\` mutex keyed by the trust-state key serializes the update. A lock timeout fails closed. The lock covers sessions of one user; the floor is per user. | `RollbackFloorUpdateWaitsForOtherProcessLock` holds the lock from another thread, not another process. |
 | Stale `VI_CON` user agent | Fixed | `DefaultUserAgent` is used by the configuration, the network manager, and when the configured value is empty. | `DefaultUserAgentNamesTheProduct` |
 | `.sig` URL keeps the manifest query string | Open, documented | The signature URL appends `.sig` to the manifest path and keeps its query. Presigned manifest URLs therefore need a matching presigned signature URL, which is not supported. | — |
-| Authenticode revocation not checked | Open | `WinVerifyTrust` runs with `WTD_REVOKE_NONE`. Enabling revocation needs a configuration decision because offline clients cannot reach revocation servers. | — |
+| Authenticode revocation not checked | Fixed (opt-in) | `CheckAuthenticodeRevocation` sets `WTD_REVOKE_WHOLECHAIN` with `WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT`. It is off by default because clients that cannot reach revocation servers refuse updates. Configuration stream version 5 stores it. | `AuthenticodeRevocationIsOptIn`, `VisualComponentLoadsLegacyConfigData` (versions 1 to 5), `VclComponentStreamsConfigAndDeliversEventsOnMainThread`, `SettingsDialogRoundTripsRevocationOption`. No automated test verifies a revoked or online-checked certificate. |
+| Settings dialog failed to load | Fixed | `OnControlChanged` was private, so the DFM could not bind its 26 events and creating `TUpdateSettingsForm` raised `EReadError`. It is now published. The test project now resolves the dialog's unscoped `Spin` and `Registry` units. | `SettingsDialogRoundTripsRevocationOption` creates the form from its DFM. |
 
 ## Windows package builds
 

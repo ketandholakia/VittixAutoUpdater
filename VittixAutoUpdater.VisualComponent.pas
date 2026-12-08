@@ -352,7 +352,7 @@ var
 begin
   Writer := TWriter.Create(Stream, 1024);
   try
-    Writer.WriteInteger(4); // ConfigData serialization format version
+    Writer.WriteInteger(5); // ConfigData serialization format version
     Writer.WriteString(FConfig.AppName);
     WriteStringArray(FConfig.ManifestUrls);
     Writer.WriteInteger(FConfig.CheckInterval);
@@ -380,6 +380,8 @@ begin
     Writer.WriteInteger(FConfig.MaxArchivePathLength);
     Writer.WriteInteger(FConfig.MaxArchiveExpansionRatio);
     WriteStringArray(FConfig.PreserveFiles);
+    // Version 5
+    Writer.WriteBoolean(FConfig.CheckAuthenticodeRevocation);
   finally
     Writer.Free;
   end;
@@ -407,7 +409,7 @@ begin
   Reader := TReader.Create(Stream, 1024);
   try
     FormatVersion := Reader.ReadInteger;
-    if not (FormatVersion in [1, 2, 3, 4]) then
+    if not (FormatVersion in [1, 2, 3, 4, 5]) then
       raise EReadError.CreateFmt(
         'Unsupported updater configuration stream version %d', [FormatVersion]);
     ConfigValue := TUpdaterConfig.Default;
@@ -446,6 +448,9 @@ begin
     end;
     if FormatVersion >= 3 then
       ReadStringArray(ConfigValue.PreserveFiles);
+    // Older streams keep the default: revocation checking off.
+    if FormatVersion >= 5 then
+      ConfigValue.CheckAuthenticodeRevocation := Reader.ReadBoolean;
     SetConfig(ConfigValue);
   finally
     Reader.Free;

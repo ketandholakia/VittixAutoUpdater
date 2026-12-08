@@ -11,7 +11,7 @@
   </PropertyGroup>
   <PropertyGroup>
     <DCC_Define>VITTIX_TEST_LOOPBACK;VITTIX_TEST_REGISTRY;VITTIX_TEST_STAGING;$(DCC_Define)</DCC_Define>
-    <DCC_Namespace>System;Winapi;Vcl;$(DCC_Namespace)</DCC_Namespace>
+    <DCC_Namespace>System;System.Win;Winapi;Vcl;Vcl.Samples;$(DCC_Namespace)</DCC_Namespace>
     <Namespace>System;Winapi;Vcl</Namespace>
     <DCC_UnitSearchPath>$(BDS)\lib\$(Platform)\$(Config);$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
     <DCC_ExeOutput>$(TEMP)\VittixAutoUpdaterTests\$(Platform)\$(Config)</DCC_ExeOutput>

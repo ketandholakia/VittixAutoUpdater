@@ -205,6 +205,7 @@ type
     ManifestTrustedPublicKeys: TArray<string>; // rotation overlap keys
     AllowInsecureUnsignedManifests: Boolean; // migration-only; default False
     VerifyAuthenticode: Boolean;    // Default False
+    CheckAuthenticodeRevocation: Boolean; // Default False; needs VerifyAuthenticode
     PinnedPublisherThumbprints: TArray<string>; // SHA-256 certificate hashes
     PreserveFiles: TArray<string>; // Existing app-relative files to keep
   end;
@@ -269,9 +270,16 @@ production projects must not define it, and production binaries have no runtime
 option to allow HTTP loopback requests.
 
 `VerifyAuthenticode` is optional and defaults to False. When enabled, every
-extracted `.exe` and `.dll` must pass Windows `WinVerifyTrust` before the helper
+extracted `.exe`, `.dll`, `.bpl`, `.ocx`, `.cpl`, `.sys`, `.drv`, `.scr`,
+`.com`, and `.msi` file must pass Windows `WinVerifyTrust` before the helper
 is launched. If `PinnedPublisherThumbprints` is non-empty, the SHA-256 hash of
 each embedded signing certificate must also match one of those pins.
+
+`CheckAuthenticodeRevocation` also defaults to False. When it and
+`VerifyAuthenticode` are enabled, Windows checks every certificate below the
+root for revocation. If a client cannot reach the certificate authority's
+revocation servers, for example offline or behind a strict proxy, it refuses
+the update. Enable it only where clients have that access.
 
 ### Version resources and release tools
 

@@ -161,6 +161,10 @@ type
     RequireHttps: Boolean;       // reject plaintext HTTP and redirects
     VerifyManifestSignature: Boolean;
     VerifyAuthenticode: Boolean;
+    // With VerifyAuthenticode, also check the signing chain for revoked
+    // certificates. Clients that cannot reach the CA revocation servers then
+    // refuse updates, so this is off by default.
+    CheckAuthenticodeRevocation: Boolean;
     PinnedPublisherThumbprints: TArray<string>; // SHA-256 cert thumbprints
     ManifestPublicKey: string;   // ECDSA P-256 X||Y, hex encoded
     ManifestTrustedPublicKeys: TArray<string>; // provisioned ECDSA P-256 X||Y keys
@@ -407,6 +411,7 @@ begin
   Result.RequireHttps := True;
   Result.VerifyManifestSignature := True;
   Result.VerifyAuthenticode := False;
+  Result.CheckAuthenticodeRevocation := False;
   SetLength(Result.PinnedPublisherThumbprints, 0);
   Result.ManifestPublicKey := '';
   SetLength(Result.ManifestTrustedPublicKeys, 0);

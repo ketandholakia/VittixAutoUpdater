@@ -49,6 +49,7 @@ type
     [Test] procedure EmptyManifestReleasesExistingStrings;
     [Test] procedure ShortNameAliasesAreRejected;
     [Test] procedure DefaultUserAgentNamesTheProduct;
+    [Test] procedure AuthenticodeRevocationIsOptIn;
     [Test] procedure ZipPathValidationAcceptsSafeEntry;
     [Test] procedure ZipPathValidationRejectsTraversalAndAbsoluteNames;
     [Test] procedure ZipPathValidationRejectsWindowsSpecialNames;
@@ -1179,6 +1180,32 @@ begin
       if not SameText(ShortPath, LongFile) then
         Assert.IsTrue(UsesShortNameAlias(AppDir, ShortPath));
     end;
+  finally
+    TDirectory.Delete(Root, True);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.AuthenticodeRevocationIsOptIn;
+var
+  RevocationChecks, ProviderFlags: Cardinal;
+  Root, Unsigned: string;
+begin
+  Assert.IsFalse(TUpdaterConfig.Default.CheckAuthenticodeRevocation);
+  GetAuthenticodeRevocationFlags(False, RevocationChecks, ProviderFlags);
+  Assert.AreEqual<Cardinal>(WTD_REVOKE_NONE, RevocationChecks);
+  Assert.AreEqual<Cardinal>(0, ProviderFlags);
+  GetAuthenticodeRevocationFlags(True, RevocationChecks, ProviderFlags);
+  Assert.AreEqual<Cardinal>(WTD_REVOKE_WHOLECHAIN, RevocationChecks);
+  Assert.AreEqual<Cardinal>(WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, ProviderFlags);
+
+  // An unsigned binary fails whether or not revocation is checked.
+  Root := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  TDirectory.CreateDirectory(Root);
+  try
+    Unsigned := TPath.Combine(Root, 'unsigned.exe');
+    TFile.WriteAllText(Unsigned, 'not a signed image');
+    Assert.IsFalse(VerifyAuthenticodeFilePinned(Unsigned, nil, False));
+    Assert.IsFalse(VerifyAuthenticodeFilePinned(Unsigned, nil, True));
   finally
     TDirectory.Delete(Root, True);
   end;

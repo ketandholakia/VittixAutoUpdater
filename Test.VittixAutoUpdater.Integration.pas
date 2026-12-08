@@ -25,6 +25,7 @@ type
     [Test] procedure TimeoutCleansPrivateStaging;
     [Test] procedure RegistryCorruptionAndAccessFailureFailClosed;
     [Test] procedure RollbackFloorUpdateWaitsForOtherProcessLock;
+    [Test] procedure SettingsDialogRoundTripsRevocationOption;
     [Test] procedure VclComponentStreamsConfigAndDeliversEventsOnMainThread;
     [Test] procedure VisualComponentLoadsLegacyConfigData;
     [Test] procedure VclComponentSupportsDataModuleOwnershipAndRepeatedChecks;
@@ -62,6 +63,7 @@ uses
   VittixAutoUpdater.Engine,
   VittixAutoUpdater.Staging,
   VittixAutoUpdater.VisualComponent,
+  VittixAutoUpdater.Settings,
   IdHTTPServer,
   IdCustomHTTPServer,
   IdContext,
@@ -1328,6 +1330,42 @@ begin
   end;
 end;
 
+procedure TVittixAutoUpdaterIntegrationTests.SettingsDialogRoundTripsRevocationOption;
+var
+  Form: TUpdateSettingsForm;
+  Config, Saved: TUpdaterConfig;
+begin
+  Config := TUpdaterConfig.Default;
+  // SaveConfig removes a startup Run value named after AppName; use a name
+  // that cannot exist.
+  Config.AppName := 'VittixSettingsTest-' + TPath.GetRandomFileName;
+  Config.ManifestUrls := TArray<string>.Create('https://updates.example.invalid/manifest.json');
+  Form := TUpdateSettingsForm.Create(nil);
+  try
+    Config.VerifyAuthenticode := True;
+    Config.CheckAuthenticodeRevocation := True;
+    Form.LoadConfig(Config);
+    Assert.IsTrue(Form.ChkCheckRevocation.Checked);
+    Assert.IsTrue(Form.ChkCheckRevocation.Enabled);
+    Saved := TUpdaterConfig.Default;
+    Form.SaveConfig(Saved);
+    Assert.IsTrue(Saved.VerifyAuthenticode);
+    Assert.IsTrue(Saved.CheckAuthenticodeRevocation);
+
+    Config.VerifyAuthenticode := False;
+    Config.CheckAuthenticodeRevocation := False;
+    Form.LoadConfig(Config);
+    Assert.IsFalse(Form.ChkCheckRevocation.Enabled,
+      'Revocation applies only when Authenticode is verified');
+    Form.ChkVerifyAuthenticode.Checked := True;
+    Assert.IsTrue(Form.ChkCheckRevocation.Enabled);
+    Form.SaveConfig(Saved);
+    Assert.IsFalse(Saved.CheckAuthenticodeRevocation);
+  finally
+    Form.Free;
+  end;
+end;
+
 procedure TVittixAutoUpdaterIntegrationTests.VisualComponentLoadsLegacyConfigData;
 var
   ConfigBytes, Binary: TMemoryStream;
@@ -1337,7 +1375,7 @@ var
   Bytes: TBytes;
   Version: Integer;
 begin
-  for Version := 1 to 3 do
+  for Version := 1 to 5 do
   begin
     ConfigBytes := TMemoryStream.Create;
     Binary := TMemoryStream.Create;
@@ -1359,14 +1397,16 @@ begin
         Writer.WriteString('Legacy updater');
         Writer.WriteBoolean(True); // RequireChecksum
         Writer.WriteBoolean(True); // RequireHttps
-        Writer.WriteBoolean(False); // Discarded RequireSecureConfig
+        if Version <= 3 then
+          Writer.WriteBoolean(False); // Discarded RequireSecureConfig
         Writer.WriteBoolean(True); // VerifyManifestSignature
         Writer.WriteBoolean(False); // VerifyAuthenticode
         Writer.WriteInteger(0); // PinnedPublisherThumbprints count
         Writer.WriteString('');
         Writer.WriteInteger(0); // ManifestTrustedPublicKeys count
         Writer.WriteBoolean(False); // AllowInsecureUnsignedManifests
-        Writer.WriteString('discarded legacy key');
+        if Version <= 3 then
+          Writer.WriteString('discarded legacy key');
         if Version >= 2 then
         begin
           Writer.WriteString('12345678');
@@ -1382,6 +1422,8 @@ begin
           Writer.WriteInteger(1);
           Writer.WriteString('config/settings.ini');
         end;
+        if Version >= 5 then
+          Writer.WriteBoolean(True); // CheckAuthenticodeRevocation
       finally
         Writer.Free;
       end;
@@ -1406,6 +1448,9 @@ begin
         Assert.AreEqual<NativeInt>(0, Length(Updater.Config.PreserveFiles))
       else
         Assert.AreEqual('config/settings.ini', Updater.Config.PreserveFiles[0]);
+      // Streams before version 5 keep revocation checking off.
+      Assert.AreEqual(Version >= 5, Updater.Config.CheckAuthenticodeRevocation,
+        'Version ' + IntToStr(Version));
     finally
       Updater.Free;
       Binary.Free;
@@ -1449,6 +1494,7 @@ begin
     Config.MaxArchiveEntryCount := 777;
     Config.MaxArchiveSingleEntryBytes := 123456;
     Config.PreserveFiles := TArray<string>.Create('config/settings.ini');
+    Config.CheckAuthenticodeRevocation := True;
     Form := TForm.CreateNew(nil);
     Assert.IsTrue(Form.Handle <> 0, 'Test form window handle must be created');
     Form.Show;
@@ -1498,6 +1544,7 @@ begin
       Assert.IsFalse(Streamed.Config.AllowInsecureUnsignedManifests);
       Assert.AreEqual(777, Streamed.Config.MaxArchiveEntryCount);
       Assert.AreEqual('config/settings.ini', Streamed.Config.PreserveFiles[0]);
+      Assert.IsTrue(Streamed.Config.CheckAuthenticodeRevocation);
       Assert.AreEqual(Int64(123456), Streamed.Config.MaxArchiveSingleEntryBytes);
       Assert.AreEqual(uisStandard, Streamed.UIStyle);
       Assert.AreEqual(ubsBoth, Streamed.ButtonStyle);

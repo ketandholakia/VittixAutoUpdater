@@ -80,6 +80,7 @@ type
     GroupSecurity: TGroupBox;
     ChkVerifySignature: TCheckBox;
     ChkVerifyAuthenticode: TCheckBox;
+    ChkCheckRevocation: TCheckBox;
     ChkVerifyChecksum: TCheckBox;
     ChkRequireHttps: TCheckBox;
 
@@ -126,13 +127,14 @@ type
     procedure UpdateControlStates;
     procedure ValidateSettings;
 
+    // Shared change handler. The DFM binds it, so it must stay published.
+    procedure OnControlChanged(Sender: TObject);
+
   private
     FConfig: TUpdaterConfig;
     FOriginalConfig: TUpdaterConfig;
     FModified: Boolean;
 
-    procedure LoadConfig(const Config: TUpdaterConfig);
-    procedure SaveConfig(var Config: TUpdaterConfig);
     procedure LoadDefaults;
     procedure SetModified(const Value: Boolean);
     procedure UpdateApplyButton;
@@ -145,11 +147,12 @@ type
     procedure RegisterForStartup;
     procedure UnregisterFromStartup;
 
-    // Event handlers
-    procedure OnControlChanged(Sender: TObject);
-
   public
     class function Execute(var Config: TUpdaterConfig; AOwner: TComponent = nil): Boolean;
+
+    procedure LoadConfig(const Config: TUpdaterConfig);
+    // Also registers or unregisters startup under the AppName Run value.
+    procedure SaveConfig(var Config: TUpdaterConfig);
 
     property Modified: Boolean read FModified write SetModified;
   end;
@@ -233,6 +236,7 @@ begin
   ChkVerifyChecksum.Checked := Config.RequireChecksum;
   ChkVerifySignature.Checked := Config.VerifyManifestSignature;
   ChkVerifyAuthenticode.Checked := Config.VerifyAuthenticode;
+  ChkCheckRevocation.Checked := Config.CheckAuthenticodeRevocation;
 
   // Load registry settings for startup
   ChkStartWithWindows.Checked := IsRegisteredForStartup;
@@ -268,6 +272,7 @@ begin
   Config.RequireChecksum := ChkVerifyChecksum.Checked;
   Config.VerifyManifestSignature := ChkVerifySignature.Checked;
   Config.VerifyAuthenticode := ChkVerifyAuthenticode.Checked;
+  Config.CheckAuthenticodeRevocation := ChkCheckRevocation.Checked;
 
   // Handle startup registration
   if ChkStartWithWindows.Checked then
@@ -313,6 +318,9 @@ begin
   LblProxyPort.Enabled := ChkUseProxy.Checked;
   LblProxyUser.Enabled := ChkUseProxy.Checked;
   LblProxyPassword.Enabled := ChkUseProxy.Checked;
+
+  // Revocation checking applies only to Authenticode verification
+  ChkCheckRevocation.Enabled := ChkVerifyAuthenticode.Checked;
 
   // Logging controls
   ComboLogLevel.Enabled := ChkEnableLogging.Checked;
@@ -640,6 +648,8 @@ end;
 procedure TUpdateSettingsForm.OnControlChanged(Sender: TObject);
 begin
   Modified := True;
+  if Sender = ChkVerifyAuthenticode then
+    UpdateControlStates;
 end;
 
 end.

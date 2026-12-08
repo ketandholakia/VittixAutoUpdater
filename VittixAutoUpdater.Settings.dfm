@@ -441,7 +441,7 @@ object UpdateSettingsForm: TUpdateSettingsForm
         Left = 8
         Top = 112
         Width = 292
-         Height = 105
+        Height = 124
         Caption = 'Security'
         TabOrder = 1
          object ChkVerifySignature: TCheckBox
@@ -484,6 +484,20 @@ object UpdateSettingsForm: TUpdateSettingsForm
            TabOrder = 3
            OnClick = OnControlChanged
          end
+        object ChkCheckRevocation: TCheckBox
+          Left = 32
+          Top = 100
+          Width = 250
+          Height = 17
+          Hint =
+            'Refuse updates when the certificate revocation servers cannot be r' +
+            'eached'
+          Caption = 'Check certificate revocation (needs internet)'
+          ParentShowHint = False
+          ShowHint = True
+          TabOrder = 4
+          OnClick = OnControlChanged
+        end
       end
       object GroupLogging: TGroupBox
         Left = 320
