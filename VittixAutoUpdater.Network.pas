@@ -116,6 +116,11 @@ function IsTrustedManifestKeyId(const KeyId: string;
   const TrustedPublicKeys: TArray<string>): Boolean;
 function ConstantTimeEquals(const LeftValue, RightValue: string): Boolean;
 function IsAllowedUpdateUrl(const Url: string; RequireHttps: Boolean): Boolean;
+// True when the URL's authority is missing or contains userinfo ("@"), a
+// backslash, a percent escape, or control characters or spaces.
+function HasUnsafeUrlAuthority(const Url: string): Boolean;
+function TryResolveRedirectForPolicy(const BaseUrl, Location: string;
+  RequireHttps, AllowLoopbackHttp: Boolean; out ResolvedUrl: string): Boolean;
 function TryResolveSecureRedirect(const BaseUrl, Location: string;
   out ResolvedUrl: string): Boolean;
 function IsSecureRedirectHopAllowed(RedirectCount: Integer): Boolean;
@@ -273,9 +278,11 @@ function IsLoopbackHttpUrl(const Url: string): Boolean;
 var
   Uri: TURI;
 begin
+  if HasUnsafeUrlAuthority(Trim(Url)) then
+    Exit(False);
   try
     Uri := TURI.Create(Trim(Url));
-    Result := SameText(Uri.Scheme, 'http') and
+    Result := SameText(Uri.Scheme, 'http') and (Uri.Username = '') and
       (SameText(Uri.Host, '127.0.0.1') or SameText(Uri.Host, 'localhost'));
   except
     Result := False;
@@ -293,15 +300,48 @@ begin
 {$ENDIF}
 end;
 
+// Checks the raw authority as well as the parsed URI, so that forms such as
+// "https://good.example\@evil.example/" cannot hide credentials or a second
+// host from the parser.
+function HasUnsafeUrlAuthority(const Url: string): Boolean;
+var
+  SchemeEnd, AuthorityEnd, I: Integer;
+  Authority: string;
+begin
+  Result := True;
+  SchemeEnd := Pos('://', Url);
+  if SchemeEnd = 0 then
+    Exit;
+  Authority := Copy(Url, SchemeEnd + 3, MaxInt);
+  AuthorityEnd := Length(Authority) + 1;
+  for I := 1 to Length(Authority) do
+    if CharInSet(Authority[I], ['/', '?', '#']) then
+    begin
+      AuthorityEnd := I;
+      Break;
+    end;
+  Authority := Copy(Authority, 1, AuthorityEnd - 1);
+  Result := (Authority = '') or (Pos('@', Authority) > 0) or
+    (Pos('\', Authority) > 0) or (Pos('%', Authority) > 0);
+  if not Result then
+    for I := 1 to Length(Authority) do
+      if Ord(Authority[I]) <= 32 then
+        Exit(True);
+end;
+
 function IsAllowedUpdateUrl(const Url: string; RequireHttps: Boolean): Boolean;
 var
   NormalizedUrl: string;
   Uri: TURI;
 begin
   NormalizedUrl := Trim(Url);
+  if HasUnsafeUrlAuthority(NormalizedUrl) then
+    Exit(False);
   try
     Uri := TURI.Create(NormalizedUrl);
-    Result := (Uri.Host <> '') and
+    // Credentials in an update URL would be sent to every mirror and logged.
+    Result := (Uri.Host <> '') and (Uri.Username = '') and
+      (Uri.Password = '') and
       (SameText(Uri.Scheme, 'https') or
        (not RequireHttps and SameText(Uri.Scheme, 'http')));
   except
@@ -320,10 +360,14 @@ begin
     Exit;
   try
     BaseUri := TURI.Create(Trim(BaseUrl));
+    // Check the raw Location too: resolution can normalize away the forms
+    // that HasUnsafeUrlAuthority rejects.
+    if (Pos('://', Location) > 0) and HasUnsafeUrlAuthority(Trim(Location)) then
+      Exit;
     ResolvedUrl := TURI.PathRelativeToAbs(Trim(Location), BaseUri);
     ResolvedUri := TURI.Create(ResolvedUrl);
     Result := SameText(ResolvedUri.Scheme, 'https') and
-      (ResolvedUri.Host <> '');
+      IsAllowedUpdateUrl(ResolvedUrl, True);
     if not Result then
       ResolvedUrl := '';
   except
@@ -358,6 +402,32 @@ begin
   if not Result then
     ResolvedUrl := '';
 {$ENDIF}
+end;
+
+// Resolves a redirect under the active URL policy. With RequireHttps the
+// target must be HTTPS; otherwise HTTP is allowed too. Either way the target
+// must pass IsAllowedUpdateUrl, so no hop carries credentials.
+function TryResolveRedirectForPolicy(const BaseUrl, Location: string;
+  RequireHttps, AllowLoopbackHttp: Boolean; out ResolvedUrl: string): Boolean;
+var
+  BaseUri: TURI;
+begin
+  if RequireHttps then
+    Exit(TryResolveRequestRedirect(BaseUrl, Location, AllowLoopbackHttp, ResolvedUrl));
+  Result := False;
+  ResolvedUrl := '';
+  if (Trim(Location) = '') or
+     ((Pos('://', Location) > 0) and HasUnsafeUrlAuthority(Trim(Location))) then
+    Exit;
+  try
+    BaseUri := TURI.Create(Trim(BaseUrl));
+    ResolvedUrl := TURI.PathRelativeToAbs(Trim(Location), BaseUri);
+    Result := IsAllowedUpdateUrl(ResolvedUrl, False);
+  except
+    Result := False;
+  end;
+  if not Result then
+    ResolvedUrl := '';
 end;
 
 function IsSecureRedirectHopAllowed(RedirectCount: Integer): Boolean;
@@ -440,7 +510,9 @@ var
 begin
   CurrentUrl := Url;
   StartSize := Stream.Size;
-  Client.HandleRedirects := not RequireHttps;
+  // Follow redirects here in every mode, so each hop, and therefore the
+  // final URL, passes the same URL policy and hop limit.
+  Client.HandleRedirects := False;
   for Hop := 0 to MaxSecureRedirects do
   begin
     if not IsAllowedRequestUrl(CurrentUrl, RequireHttps, AllowLoopbackHttp) then
@@ -449,14 +521,14 @@ begin
     Stream.Size := StartSize;
     Stream.Position := StartSize;
     Result := Client.Get(CurrentUrl, Stream, RequestHeaders);
-    IsRedirect := RequireHttps and
+    IsRedirect :=
       ((Result.StatusCode = 301) or (Result.StatusCode = 302) or
        (Result.StatusCode = 303) or (Result.StatusCode = 307) or
        (Result.StatusCode = 308));
     if not IsRedirect then
       Exit;
     if not IsSecureRedirectHopAllowed(Hop) then
-      raise ENetworkFatalException.Create('Too many HTTPS redirects (maximum 5)');
+      raise ENetworkFatalException.Create('Too many redirects (maximum 5)');
     Location := '';
     for I := 0 to High(Result.Headers) do
       if SameText(Result.Headers[I].Name, 'Location') then
@@ -464,10 +536,10 @@ begin
         Location := Result.Headers[I].Value;
         Break;
       end;
-    if not TryResolveRequestRedirect(
-      CurrentUrl, Location, AllowLoopbackHttp, NextUrl) then
+    if not TryResolveRedirectForPolicy(
+      CurrentUrl, Location, RequireHttps, AllowLoopbackHttp, NextUrl) then
       raise ENetworkFatalException.Create(
-        'HTTPS redirect rejected: invalid target or HTTPS downgrade');
+        'Redirect rejected: invalid target, credentials, or HTTPS downgrade');
     CurrentUrl := NextUrl;
   end;
 end;
@@ -483,13 +555,15 @@ var
   IsRedirect: Boolean;
 begin
   CurrentUrl := Url;
-  Client.HandleRedirects := not RequireHttps;
+  // Follow redirects here in every mode, so each hop, and therefore the
+  // final URL, passes the same URL policy and hop limit.
+  Client.HandleRedirects := False;
   for Hop := 0 to MaxSecureRedirects do
   begin
     if not IsAllowedRequestUrl(CurrentUrl, RequireHttps, AllowLoopbackHttp) then
       raise ENetworkFatalException.Create('Insecure update URL rejected');
     Result := Client.Head(CurrentUrl);
-    IsRedirect := RequireHttps and
+    IsRedirect :=
       ((Result.StatusCode = 301) or (Result.StatusCode = 302) or
        (Result.StatusCode = 303) or (Result.StatusCode = 307) or
        (Result.StatusCode = 308));
@@ -499,7 +573,7 @@ begin
       Exit;
     end;
     if not IsSecureRedirectHopAllowed(Hop) then
-      raise ENetworkFatalException.Create('Too many HTTPS redirects (maximum 5)');
+      raise ENetworkFatalException.Create('Too many redirects (maximum 5)');
     Location := '';
     for I := 0 to High(Result.Headers) do
       if SameText(Result.Headers[I].Name, 'Location') then
@@ -507,10 +581,10 @@ begin
         Location := Result.Headers[I].Value;
         Break;
       end;
-    if not TryResolveRequestRedirect(
-      CurrentUrl, Location, AllowLoopbackHttp, NextUrl) then
+    if not TryResolveRedirectForPolicy(
+      CurrentUrl, Location, RequireHttps, AllowLoopbackHttp, NextUrl) then
       raise ENetworkFatalException.Create(
-        'HTTPS redirect rejected: invalid target or HTTPS downgrade');
+        'Redirect rejected: invalid target, credentials, or HTTPS downgrade');
     CurrentUrl := NextUrl;
   end;
   FinalUrl := CurrentUrl;

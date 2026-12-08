@@ -241,8 +241,11 @@ are ignored by Git; do not weaken that protection or commit a key.
 
 When `RequireHttps` is enabled (the default), HTTP URLs are rejected and only
 validated HTTPS redirects are followed, with a bounded hop count. HTTPS to
-plaintext HTTP downgrade redirects are rejected. Only the final response body is
-used. Manifest URLs may include a query string. The signature request appends
+plaintext HTTP downgrade redirects are rejected. With `RequireHttps` disabled,
+the updater still follows redirects itself, with the same hop limit. In every
+mode, URLs and redirect targets that carry credentials (`https://user:pass@host`)
+or an authority containing `\`, `%`, spaces, or control characters are rejected.
+Only the final response body is used. Manifest URLs may include a query string. The signature request appends
 `.sig` to the URL path and retains the query. A UTF-8 BOM is accepted and
 included in the bytes verified by the signature before being removed for JSON
 parsing. Use ISO-8601 timestamps for `issued_at` and `release_date`.

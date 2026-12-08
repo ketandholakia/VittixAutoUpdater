@@ -79,6 +79,7 @@ type
     [Test] procedure SecurityWarningsAreReported;
     [Test] procedure EngineRejectsUnsignedChecksWithoutOptIn;
     [Test] procedure HttpsAndRedirectRulesArePureAndStrict;
+    [Test] procedure UrlPolicyRejectsCredentialsAndHiddenHosts;
     [Test] procedure PublisherThumbprintComparisonIsNormalized;
     [Test] procedure ResumeRequiresMatchingRangeEtagAndSize;
     [Test] procedure RetryBackoffScheduleIsBounded;
@@ -906,6 +907,14 @@ begin
     AResponseInfo.ResponseNo := 302;
     AResponseInfo.CustomHeaders.Values['Location'] :=
       'http://localhost:' + IntToStr(FServer.Bindings[0].Port) + '/success';
+    Exit;
+  end;
+
+  if SameText(Document, '/credential-redirect') then
+  begin
+    AResponseInfo.ResponseNo := 302;
+    AResponseInfo.CustomHeaders.Values['Location'] :=
+      'http://user:secret@127.0.0.1:' + IntToStr(FServer.Bindings[0].Port) + '/chain5/5';
     Exit;
   end;
 
@@ -1883,6 +1892,55 @@ begin
   Assert.IsFalse(IsSecureRedirectHopAllowed(5));
 end;
 
+procedure TVittixAutoUpdaterTests.UrlPolicyRejectsCredentialsAndHiddenHosts;
+var
+  Url, Target: string;
+begin
+  for Url in TArray<string>.Create(
+    'https://user:secret@updates.example.test/manifest.json',
+    'https://user@updates.example.test/manifest.json',
+    'https://:secret@updates.example.test/manifest.json',
+    'https://updates.example.test\@evil.example.test/manifest.json',
+    'https://updates.example.test%2eevil.example.test/manifest.json',
+    'https://updates example.test/manifest.json',
+    'https:///manifest.json',
+    'https:updates.example.test/manifest.json',
+    'updates.example.test/manifest.json') do
+  begin
+    Assert.IsFalse(IsAllowedUpdateUrl(Url, True), Url);
+    Assert.IsFalse(IsAllowedUpdateUrl(Url, False), Url);
+  end;
+  // An "@" outside the authority is ordinary path or query data.
+  Assert.IsTrue(IsAllowedUpdateUrl('https://updates.example.test:8443/a@b/m.json?u=x@y#f@g', True));
+  Assert.IsTrue(IsAllowedUpdateUrl('http://updates.example.test/manifest.json', False));
+  Assert.IsFalse(HasUnsafeUrlAuthority('https://updates.example.test/x'));
+  Assert.IsTrue(HasUnsafeUrlAuthority('https://a@b/x'));
+
+  // Redirect targets get the same checks under both policies.
+  for Url in TArray<string>.Create('https://user:secret@cdn.example.test/m.json',
+    'https://cdn.example.test\@evil.example.test/m.json', '') do
+  begin
+    Assert.IsFalse(TryResolveSecureRedirect(
+      'https://updates.example.test/m.json', Url, Target), Url);
+    Assert.AreEqual('', Target);
+    Assert.IsFalse(TryResolveRedirectForPolicy(
+      'https://updates.example.test/m.json', Url, False, False, Target), Url);
+    Assert.AreEqual('', Target);
+  end;
+
+  // Without RequireHttps, HTTP targets and downgrades are allowed, but only
+  // through the same validated, hop-limited path.
+  Assert.IsTrue(TryResolveRedirectForPolicy('http://updates.example.test/a/m.json',
+    '../b/m.json', False, False, Target));
+  Assert.AreEqual('http://updates.example.test/b/m.json', Target);
+  Assert.IsTrue(TryResolveRedirectForPolicy('https://updates.example.test/m.json',
+    'http://mirror.example.test/m.json', False, False, Target));
+  Assert.IsFalse(TryResolveRedirectForPolicy('https://updates.example.test/m.json',
+    'http://mirror.example.test/m.json', True, False, Target));
+  Assert.IsFalse(TryResolveRedirectForPolicy('https://updates.example.test/m.json',
+    'ftp://mirror.example.test/m.json', False, False, Target));
+end;
+
 procedure TVittixAutoUpdaterTests.PublisherThumbprintComparisonIsNormalized;
 var
   Pins: TArray<string>;
@@ -2116,6 +2174,18 @@ begin
       'https://updates.test:' + IntToStr(Server.Port) + '/secure',
       'http://127.0.0.1:' + IntToStr(Server.Port) + '/success',
       FileName), 'HTTPS to HTTP downgrade must be rejected');
+
+    // Without RequireHttps, redirects are still followed by the updater, not
+    // by the HTTP client, so the hop limit and URL policy still apply.
+    Manager.RequireHttps := False;
+    Assert.IsTrue(Download('/chain5/0', 'plain5.bin', Length(ExpectedBody)),
+      'five plain HTTP redirects should be followed');
+    Assert.AreEqual(ExpectedBody, TFile.ReadAllText(FileName));
+    Assert.IsFalse(Download('/chain6/0', 'plain6.bin', Length(ExpectedBody)),
+      'a sixth plain HTTP redirect must be rejected');
+    Assert.IsFalse(Download('/credential-redirect', 'cred.bin', Length(ExpectedBody)),
+      'a redirect carrying credentials must be rejected');
+    Assert.IsFalse(TFile.Exists(FileName));
   finally
     Manager.Free;
     Server.Free;
