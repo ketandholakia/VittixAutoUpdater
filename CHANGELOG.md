@@ -19,3 +19,6 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - The apply helper removes its staging directory on every outcome except a failed restore, where it keeps the backup and records the directory as `RecoveryPath`. Previously a successful update left an empty staging directory and a failed one left the whole package behind.
 - The engine removes staging directories left by interrupted updates when they are older than seven days. Directories that keep a recovery backup are never removed.
 - The install directory write check now runs before the apply helper file is created.
+- With `VerifyAuthenticode` enabled, the engine now verifies `.bpl`, `.ocx`, `.cpl`, `.sys`, `.drv`, `.scr`, `.com`, and `.msi` files as well as `.exe` and `.dll`. Packages that ship unsigned Delphi runtime packages must sign them.
+- Signed manifests whose `issued_at` is up to 10 minutes in the future are accepted, so clients whose clocks run slightly behind accept freshly signed manifests.
+- `TUpdateManifest.Empty` no longer zeroes string fields with `FillChar`, which leaked the strings of the record it replaced.

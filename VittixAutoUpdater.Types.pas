@@ -460,15 +460,9 @@ end;
 
 class function TUpdateManifest.Empty: TUpdateManifest;
 begin
-  FillChar(Result, SizeOf(Result), 0);
-  Result.AppName := '';
-  Result.DownloadUrl := '';
-  Result.ReleaseNotes := '';
-  Result.Checksum := '';
-  FillChar(Result.Version, SizeOf(Result.Version), 0);
-  FillChar(Result.MinVersion, SizeOf(Result.MinVersion), 0);
-  Result.ReleaseDate := 0;
-  Result.IssuedAt := 0;
+  // Default() releases any strings already held by the destination; FillChar
+  // over a record with managed fields would overwrite them and leak them.
+  Result := Default(TUpdateManifest);
   Result.Severity := sevOptional;
 end;
 

@@ -45,6 +45,8 @@ type
     [Test] procedure ManifestParserRejectsMalformedDocuments;
     [Test] procedure UnsignedManifestSkipsIssuedAtAgeRule;
     [Test] procedure ManifestAgeRejectsStaleAndFutureDocuments;
+    [Test] procedure AuthenticodeCoversSignedBinaryTypes;
+    [Test] procedure EmptyManifestReleasesExistingStrings;
     [Test] procedure ZipPathValidationAcceptsSafeEntry;
     [Test] procedure ZipPathValidationRejectsTraversalAndAbsoluteNames;
     [Test] procedure ZipPathValidationRejectsWindowsSpecialNames;
@@ -1120,6 +1122,49 @@ begin
   Assert.IsTrue(IsManifestWithinAge(NowUtc - 7, NowUtc, 7));
   Assert.IsFalse(IsManifestWithinAge(NowUtc - 7.01, NowUtc, 7));
   Assert.IsFalse(IsManifestWithinAge(NowUtc + 1, NowUtc, 30));
+  // A client clock a few minutes behind the publisher still accepts.
+  Assert.IsTrue(IsManifestWithinAge(NowUtc + EncodeTime(0, 5, 0, 0), NowUtc, 30));
+  Assert.IsTrue(IsManifestWithinAge(
+    NowUtc + EncodeTime(0, ManifestClockSkewMinutes, 0, 0) - EncodeTime(0, 0, 1, 0),
+    NowUtc, 30));
+  Assert.IsFalse(IsManifestWithinAge(
+    NowUtc + EncodeTime(0, ManifestClockSkewMinutes, 1, 0), NowUtc, 30));
+end;
+
+procedure TVittixAutoUpdaterTests.AuthenticodeCoversSignedBinaryTypes;
+var
+  Name: string;
+begin
+  for Name in TArray<string>.Create('App.exe', 'lib\Core.DLL', 'rtl290.bpl',
+    'Grid.ocx', 'Panel.cpl', 'driver.sys', 'old.drv', 'Saver.scr', 'tool.com',
+    'Setup.MSI') do
+    Assert.IsTrue(RequiresAuthenticodeVerification(Name), Name);
+  for Name in TArray<string>.Create('readme.txt', 'settings.ini',
+    'App.exe.config', 'App.exe.bak', 'data.bin', 'noextension', 'bpl') do
+    Assert.IsFalse(RequiresAuthenticodeVerification(Name), Name);
+end;
+
+procedure TVittixAutoUpdaterTests.EmptyManifestReleasesExistingStrings;
+var
+  Manifest: TUpdateManifest;
+begin
+  Manifest.AppName := 'App' + IntToStr(Random(1000));
+  Manifest.DownloadUrl := 'https://example.invalid/' + IntToStr(Random(1000));
+  Manifest.ReleaseNotes := StringOfChar('n', 100);
+  Manifest.Checksum := StringOfChar('c', 64);
+  Manifest.Version := TAppVersion.Create('1.2.3.4');
+  Manifest.FileSize := 10;
+  Manifest.IssuedAt := 1;
+  Manifest.Severity := sevCritical;
+  Manifest := TUpdateManifest.Empty;
+  Assert.AreEqual('', Manifest.AppName);
+  Assert.AreEqual('', Manifest.DownloadUrl);
+  Assert.AreEqual('', Manifest.ReleaseNotes);
+  Assert.AreEqual('', Manifest.Checksum);
+  Assert.IsTrue(Manifest.Version.IsZero);
+  Assert.AreEqual<Int64>(0, Manifest.FileSize);
+  Assert.AreEqual<Double>(0, Manifest.IssuedAt);
+  Assert.AreEqual(Ord(sevOptional), Ord(Manifest.Severity));
 end;
 
 procedure TVittixAutoUpdaterTests.ZipPathValidationAcceptsSafeEntry;

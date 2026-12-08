@@ -22,6 +22,9 @@ procedure GetAllFiles(const Directory: string; Files: TStringList);
 function IsSafeZipEntryPath(const DestinationPath, EntryName: string;
   out FullPath: string): Boolean;
 
+// True for the executable code types Windows loads or installs, which must
+// carry a valid Authenticode signature when VerifyAuthenticode is enabled.
+function RequiresAuthenticodeVerification(const FileName: string): Boolean;
 function VerifyAuthenticodeFile(const FileName: string): Boolean;
 function VerifyAuthenticodeFilePinned(const FileName: string;
   const PinnedThumbprints: TArray<string>): Boolean;
@@ -1199,6 +1202,20 @@ begin
     FullPath := '';
     Result := False;
   end;
+end;
+
+function RequiresAuthenticodeVerification(const FileName: string): Boolean;
+const
+  SignedExtensions: array[0..9] of string = ('.exe', '.dll', '.bpl', '.ocx',
+    '.cpl', '.sys', '.drv', '.scr', '.com', '.msi');
+var
+  Extension, Candidate: string;
+begin
+  Result := False;
+  Extension := ExtractFileExt(FileName);
+  for Candidate in SignedExtensions do
+    if SameText(Extension, Candidate) then
+      Exit(True);
 end;
 
 function VerifyAuthenticodeFile(const FileName: string): Boolean;
@@ -2480,8 +2497,7 @@ begin
   if FConfig.VerifyAuthenticode then
   begin
     for UpdateFile in UpdateFiles do
-      if (SameText(ExtractFileExt(UpdateFile), '.exe') or
-          SameText(ExtractFileExt(UpdateFile), '.dll')) and
+      if RequiresAuthenticodeVerification(UpdateFile) and
          not VerifyAuthenticodeFilePinned(
            UpdateFile, FConfig.PinnedPublisherThumbprints) then
         raise EUpdaterException.CreateFmt(

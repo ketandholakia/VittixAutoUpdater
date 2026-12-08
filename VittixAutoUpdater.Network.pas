@@ -128,8 +128,14 @@ function DownloadRetryDelayMs(Attempt: Integer): Integer;
 function HasEnoughDiskSpace(AvailableBytes: UInt64; ExpectedSize: Int64): Boolean;
 function IsDownloadWithinSizeCap(Offset, Received, ExpectedSize,
   Margin: Int64): Boolean;
+// Accepts an issued_at up to ManifestClockSkewMinutes in the future, so a
+// client whose clock runs slightly behind accepts a freshly signed manifest.
 function IsManifestWithinAge(const IssuedAtUtc, CurrentUtc: TDateTime;
   MaxAgeDays: Integer): Boolean;
+
+const
+  ManifestClockSkewMinutes = 10;
+
 function TryParseProxyEndpoint(const Value: string; out Host: string;
   out Port: Integer): Boolean;
 function TryParseManifestJson(const JsonText, AppName: string;
@@ -561,7 +567,7 @@ function IsManifestWithinAge(const IssuedAtUtc, CurrentUtc: TDateTime;
   MaxAgeDays: Integer): Boolean;
 begin
   Result := (IssuedAtUtc > 0) and (MaxAgeDays >= 0) and
-    (IssuedAtUtc <= CurrentUtc) and
+    (IssuedAtUtc <= CurrentUtc + ManifestClockSkewMinutes / MinsPerDay) and
     ((CurrentUtc - IssuedAtUtc) <= MaxAgeDays);
 end;
 
