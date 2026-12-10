@@ -61,14 +61,22 @@ function BuildApplyScript(const AppExe, SourcePath, AppDir: string;
   WaitTimeoutSeconds: Integer = 120;
   const ResultKey: string = '';
   const TargetVersion: string = ''): string;
+const
+  ApplyHelperExitTimeoutSeconds = 120;
+  // Longer than the helper's exit wait, rename retries, and file copies.
+  InterruptedApplyGraceSeconds = 15 * 60;
+
 function ApplyResultKeyName(const ExePath: string): string;
+// An aoInterrupted marker younger than InterruptedGraceSeconds may belong to a
+// helper that is still running, for example when the application was started
+// by hand during the update. It is then neither returned nor deleted.
 function ReadApplyResult(const KeyName: string; out ApplyResult: TApplyResult;
-  DeleteAfterRead: Boolean): Boolean;
+  DeleteAfterRead: Boolean;
+  InterruptedGraceSeconds: Integer = InterruptedApplyGraceSeconds): Boolean;
 procedure DeleteApplyResult(const KeyName: string);
 function ApplyResultMessage(const ApplyResult: TApplyResult): string;
 
 const
-  ApplyHelperExitTimeoutSeconds = 120;
   StaleStagingAgeSeconds = 7 * 24 * 60 * 60;
   UnsupportedUncInstall = 'Updates from UNC or extended Windows paths are not supported. Use a writable local installation.';
   UnsupportedNetworkInstall = 'Updates from network drives are not supported. Install under %LOCALAPPDATA%\Programs\<AppName>.';
@@ -763,11 +771,14 @@ begin
 end;
 
 function ReadApplyResult(const KeyName: string; out ApplyResult: TApplyResult;
-  DeleteAfterRead: Boolean): Boolean;
+  DeleteAfterRead: Boolean; InterruptedGraceSeconds: Integer): Boolean;
 {$IFDEF MSWINDOWS}
 var
   Registry: TRegistry;
   Code: Integer;
+  KeyInfo: TRegKeyInfo;
+  CurrentTime: TFileTime;
+  AgeSeconds: Int64;
 {$ENDIF}
 begin
   Result := False;
@@ -794,6 +805,25 @@ begin
           if Registry.ValueExists('RecoveryPath') then
             ApplyResult.RecoveryPath := Registry.ReadString('RecoveryPath');
           Result := True;
+          if (ApplyResult.Outcome = aoInterrupted) and
+             (InterruptedGraceSeconds > 0) then
+          begin
+            // An unreadable age counts as fresh: reporting later is safe.
+            AgeSeconds := -1;
+            if Registry.GetKeyInfo(KeyInfo) then
+            begin
+              GetSystemTimeAsFileTime(CurrentTime);
+              AgeSeconds := (Int64(ULARGE_INTEGER(CurrentTime).QuadPart) -
+                Int64(ULARGE_INTEGER(KeyInfo.FileTime).QuadPart)) div 10000000;
+            end;
+            if (AgeSeconds < 0) or (AgeSeconds < InterruptedGraceSeconds) then
+            begin
+              Registry.CloseKey;
+              ApplyResult := Default(TApplyResult);
+              // Leave the marker for the helper to replace.
+              Exit(False);
+            end;
+          end;
         end;
       end;
       Registry.CloseKey;
@@ -850,6 +880,11 @@ begin
     aoRolledBack:
       Result := 'Update' + Target +
         ' failed and the previous version was restored';
+    aoInterrupted:
+      Result := 'Update' + Target +
+        ' was interrupted before it finished, so the application may be ' +
+        'partially updated. Reinstall the application if it does not work ' +
+        'correctly. Backup files: ' + ApplyResult.RecoveryPath;
   else
     Result := 'Update' + Target +
       ' failed and the previous version could not be fully restored. ' +
@@ -1095,6 +1130,11 @@ begin
       Lines.Add('timeout /t 1 /nobreak >nul');
       Lines.Add('goto WAITEXIT');
     end;
+    // From here on the helper may change the installation. Record that first,
+    // so that if it is killed or the machine loses power, the next start
+    // reports an interrupted update instead of nothing. Every exit path below
+    // replaces this with the real outcome.
+    WriteResult(IntToStr(Ord(aoInterrupted)), True);
     Lines.Add(':WAITLOOP');
     Lines.Add(Format('if exist "%s.old\" goto RENAME_FAILED', [BatchPath(AppExe)]));
     Lines.Add(Format('del /f /q "%s.old" 2>nul', [BatchPath(AppExe)]));

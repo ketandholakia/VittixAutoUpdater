@@ -378,7 +378,7 @@ begin
     if not IsExpectedStagingDirectory(Candidate, BaseDirectory) then
       Continue;
     // A backup folder is left only when the helper could not restore the
-    // previous files. Keep it for manual recovery.
+    // previous files or was interrupted. Keep it for manual recovery.
     if DirectoryExists(IncludeTrailingPathDelimiter(Candidate) + 'backup') then
       Continue;
     Latest := LatestWriteTimeNoFollow(Candidate);

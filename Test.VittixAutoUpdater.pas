@@ -105,6 +105,7 @@ type
     [Test] procedure ApplyScriptLeavesInstallUnchangedWhenProcessStaysRunning;
     [Test] procedure ApplyScriptRecordsOutcomeAndCleansStaging;
     [Test] procedure ApplyScriptKeepsBackupWhenRestoreFails;
+    [Test] procedure ApplyScriptRecordsInterruptedApply;
     [Test] procedure ApplyScriptRejectsUnsafeResultKeyAndVersion;
     [Test] procedure ApplyResultReaderParsesAndClearsResults;
     [Test] procedure StaleStagingSweepRemovesOnlyOldUnprotectedDirectories;
@@ -2881,6 +2882,70 @@ begin
   finally
     DeleteApplyResult(ResultKey);
     TDirectory.Delete(Root, True);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.ApplyScriptRecordsInterruptedApply;
+var
+  Root, AppDir, AppExe, StageDir, SourceDir, ScriptPath, Output, ResultKey,
+    Script: string;
+  ApplyResult: TApplyResult;
+  ExitCode: DWORD;
+begin
+  Root := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  AppDir := TPath.Combine(Root, 'app');
+  AppExe := TPath.Combine(AppDir, 'App.exe');
+  StageDir := TPath.Combine(Root, 'stage');
+  SourceDir := TPath.Combine(StageDir, 'payload');
+  ScriptPath := TPath.Combine(StageDir, 'apply.cmd');
+  ResultKey := NewTestResultKey;
+  TDirectory.CreateDirectory(AppDir);
+  TDirectory.CreateDirectory(SourceDir);
+  try
+    TFile.WriteAllText(AppExe, 'A');
+    TFile.WriteAllText(TPath.Combine(AppDir, 'data.txt'), 'A data');
+    TFile.WriteAllText(TPath.Combine(SourceDir, 'App.exe'), 'B');
+    TFile.WriteAllText(TPath.Combine(SourceDir, 'data.txt'), 'B data');
+    Script := BuildApplyScript(AppExe, SourceDir, AppDir,
+      ['App.exe', 'data.txt'], nil, 0, 120, ResultKey, '2.0.0.0');
+    Script := StringReplace(Script, 'start "" "', 'rem test restart "', [rfReplaceAll]);
+    // Stop the helper abruptly after the backup, as a kill or power loss would.
+    Assert.IsTrue(Pos('set VAU_LAST=0', Script) > 0);
+    Script := StringReplace(Script, 'set VAU_LAST=0', 'exit 9', []);
+    TFile.WriteAllBytes(ScriptPath, TEncoding.UTF8.GetBytes(Script));
+
+    ExitCode := RunBatchScript(ScriptPath, Output);
+    Assert.AreEqual<DWORD>(9, ExitCode, Output);
+
+    // A fresh marker may belong to a helper that is still running.
+    Assert.IsFalse(ReadApplyResult(ResultKey, ApplyResult, True), Output);
+    Assert.IsTrue(ReadApplyResult(ResultKey, ApplyResult, False, 0),
+      'a fresh marker must not be deleted');
+    Assert.AreEqual(Ord(aoInterrupted), Ord(ApplyResult.Outcome));
+    Assert.AreEqual('2.0.0.0', ApplyResult.TargetVersion);
+    Assert.IsTrue(SameText(StageDir, ApplyResult.RecoveryPath), ApplyResult.RecoveryPath);
+    Assert.IsTrue(Pos('was interrupted', ApplyResultMessage(ApplyResult)) > 0);
+    // The backup the message points at is still there.
+    Assert.AreEqual('A data', TFile.ReadAllText(
+      TPath.Combine(StageDir, 'backup\files\data.txt')));
+    Assert.AreEqual('A', TFile.ReadAllText(AppExe + '.old'));
+
+    // A finished helper replaces the marker with its real outcome.
+    TFile.Delete(AppExe + '.old');
+    TFile.WriteAllText(AppExe, 'A');
+    TDirectory.Delete(TPath.Combine(StageDir, 'backup'), True);
+    Script := BuildApplyScript(AppExe, SourceDir, AppDir,
+      ['App.exe', 'data.txt'], nil, 0, 120, ResultKey, '2.0.0.0');
+    Script := StringReplace(Script, 'start "" "', 'rem test restart "', [rfReplaceAll]);
+    TFile.WriteAllBytes(ScriptPath, TEncoding.UTF8.GetBytes(Script));
+    ExitCode := RunBatchScript(ScriptPath, Output);
+    Assert.AreEqual<DWORD>(0, ExitCode, Output);
+    Assert.IsTrue(ReadApplyResult(ResultKey, ApplyResult, True), Output);
+    Assert.AreEqual(Ord(aoApplied), Ord(ApplyResult.Outcome));
+  finally
+    DeleteApplyResult(ResultKey);
+    if TDirectory.Exists(Root) then
+      TDirectory.Delete(Root, True);
   end;
 end;
 

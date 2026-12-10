@@ -264,9 +264,14 @@ end;
 ```
 
 `ApplyResult.Outcome` is `aoApplied`, `aoNotApplied` (the application did not
-close within 120 seconds), `aoRolledBack`, or `aoRestoreFailed`. For
-`aoRestoreFailed`, `ApplyResult.RecoveryPath` names the staging directory that
-keeps the backup. Without a handler, the status label shows the outcome.
+close within 120 seconds), `aoRolledBack`, `aoRestoreFailed`, or
+`aoInterrupted` (the helper was killed or the machine lost power before it
+finished, so the installation may be partially updated). For
+`aoRestoreFailed` and `aoInterrupted`, `ApplyResult.RecoveryPath` names the
+staging directory that keeps the backup. An interrupted result is reported
+only once its marker is 15 minutes old, so that starting the application by
+hand during an update does not report an update that is still running.
+Without a handler, the status label shows the outcome.
 Applications that create `TUpdateEngine` directly call
 `Engine.TakePreviousApplyResult` at startup instead.
 

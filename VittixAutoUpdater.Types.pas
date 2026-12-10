@@ -125,13 +125,15 @@ type
     aoApplied,        // all files were replaced
     aoNotApplied,     // nothing was changed (for example, the app did not exit)
     aoRolledBack,     // a copy failed and the previous files were restored
-    aoRestoreFailed   // a copy failed and restoring the previous files failed
+    aoRestoreFailed,  // a copy failed and restoring the previous files failed
+    aoInterrupted     // the helper stopped (killed, power loss) before finishing
   );
 
   TApplyResult = record
     Outcome: TApplyOutcome;
     TargetVersion: string;
-    // Set for aoRestoreFailed: the staging directory that keeps the backup.
+    // Set for aoRestoreFailed and aoInterrupted: the staging directory that
+    // keeps the backup.
     RecoveryPath: string;
   end;
 
