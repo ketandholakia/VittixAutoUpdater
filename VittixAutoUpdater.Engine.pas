@@ -75,8 +75,17 @@ function ReadApplyResult(const KeyName: string; out ApplyResult: TApplyResult;
   InterruptedGraceSeconds: Integer = InterruptedApplyGraceSeconds): Boolean;
 procedure DeleteApplyResult(const KeyName: string);
 function ApplyResultMessage(const ApplyResult: TApplyResult): string;
+// The folder the apply helper creates to hold the per-installation lock, or
+// '' where there is no helper.
+function ApplyLockDirectory(const AppExe: string): string;
+// Removes the lock folder when it is at least MaxAgeSeconds old, which means
+// its helper died without releasing it. A live helper holds the lock for far
+// less than StaleApplyLockSeconds. Returns True when a lock was removed.
+function ClearStaleApplyLock(const AppExe: string;
+  MaxAgeSeconds: Integer): Boolean;
 
 const
+  StaleApplyLockSeconds = InterruptedApplyGraceSeconds;
   StaleStagingAgeSeconds = 7 * 24 * 60 * 60;
   UnsupportedUncInstall = 'Updates from UNC or extended Windows paths are not supported. Use a writable local installation.';
   UnsupportedNetworkInstall = 'Updates from network drives are not supported. Install under %LOCALAPPDATA%\Programs\<AppName>.';
@@ -245,7 +254,7 @@ uses
 {$IFDEF MSWINDOWS}
   Windows, ShellAPI, Forms, System.Hash, System.Win.Registry,
 {$ENDIF}
-  System.Zip, System.ZLib, System.IOUtils, System.Types, System.StrUtils,
+  System.Zip, System.ZLib, System.IOUtils, System.Types, System.StrUtils, System.DateUtils,
   System.Generics.Defaults,
   VittixAutoUpdater.Staging;
 
@@ -761,6 +770,46 @@ begin
 end;
 {$ENDIF}
 
+function ApplyLockDirectory(const AppExe: string): string;
+begin
+{$IFDEF MSWINDOWS}
+  Result := TPath.Combine(TPath.GetTempPath,
+    'VittixAutoUpdater-Lock-' + InstallIdentityHash(AppExe));
+{$ELSE}
+  Result := '';
+{$ENDIF}
+end;
+
+function ClearStaleApplyLock(const AppExe: string;
+  MaxAgeSeconds: Integer): Boolean;
+{$IFDEF MSWINDOWS}
+var
+  LockDir: string;
+  Created: TDateTime;
+  Attributes: Cardinal;
+{$ENDIF}
+begin
+  Result := False;
+{$IFDEF MSWINDOWS}
+  LockDir := ApplyLockDirectory(AppExe);
+  Attributes := GetFileAttributes(PChar(LockDir));
+  if (Attributes = INVALID_FILE_ATTRIBUTES) or
+     ((Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) then
+    Exit;
+  try
+    Created := TDirectory.GetCreationTimeUtc(LockDir);
+    if (TTimeZone.Local.ToUniversalTime(Now) - Created) * SecsPerDay <
+       MaxAgeSeconds then
+      Exit;
+    // The lock folder is always empty, so a non-recursive removal is enough
+    // and never follows a replaced link.
+    Result := RemoveDirectory(PChar(LockDir));
+  except
+    Result := False;
+  end;
+{$ENDIF}
+end;
+
 function ApplyResultKeyName(const ExePath: string): string;
 begin
 {$IFDEF MSWINDOWS}
@@ -1016,7 +1065,7 @@ function BuildApplyScript(const AppExe, SourcePath, AppDir: string;
 var
   Lines, Backup, Install, Restore: TStringList;
   ExeName, Stage, BackupRoot, Entry, PreservedPath, Destination, Source,
-    Saved, Marker, IndexText, InstallHash, LockDir: string;
+    Saved, Marker, IndexText, LockDir: string;
   PreservedDestinations: TArray<string>;
   I: Integer;
   Preserve, IsExe: Boolean;
@@ -1099,8 +1148,7 @@ begin
   Stage := IncludeTrailingPathDelimiter(ExtractFileDir(
     ExcludeTrailingPathDelimiter(SourcePath)));
   BackupRoot := Stage + 'backup';
-  InstallHash := InstallIdentityHash(AppExe);
-  LockDir := TPath.Combine(TPath.GetTempPath, 'VittixAutoUpdater-Lock-' + InstallHash);
+  LockDir := ApplyLockDirectory(AppExe);
   Lines := TStringList.Create;
   Backup := TStringList.Create;
   Install := TStringList.Create;
@@ -1123,7 +1171,8 @@ begin
     Lines.Add(':LOCK_EXISTS');
     Lines.Add('set /a VAU_LOCK_RETRIES+=1');
     Lines.Add('if %VAU_LOCK_RETRIES% LSS 10 (timeout /t 1 /nobreak >nul & goto ACQUIRE_LOCK)');
-    Lines.Add('goto RENAME_FAILED');
+    // Another helper owns the installation: leave its lock, result and files.
+    Lines.Add('goto LOCK_BUSY');
     Lines.Add(':LOCK_ACQUIRED');
     Lines.Add('');
     if WaitProcessId <> 0 then
@@ -1259,6 +1308,13 @@ begin
     Lines.Add(':CLEANUP_FAILED');
     CleanupStage(True);
     Lines.Add('rd /s /q "%VAU_LOCK_DIR%" 2>nul');
+    Lines.Add(Format('(goto) 2>nul & del "%%~f0" & rd "%s" 2>nul & exit /b 1',
+      [BatchPath(Stage)]));
+
+    Lines.Add(':LOCK_BUSY');
+    // This helper changed nothing and does not own the lock or the result key,
+    // so it removes only its own staging directory.
+    CleanupStage(True);
     Lines.Add(Format('(goto) 2>nul & del "%%~f0" & rd "%s" 2>nul & exit /b 1',
       [BatchPath(Stage)]));
 
@@ -2765,6 +2821,8 @@ begin
       ApplyHelperExitTimeoutSeconds, ResultKey, TargetVersion)));
   // Do not let an older outcome be mistaken for this attempt's.
   DeleteApplyResult(ResultKey);
+  // A helper that died holding the lock would otherwise block every update.
+  ClearStaleApplyLock(AppExe, StaleApplyLockSeconds);
 
   // TODO: replace this non-elevated batch with a dedicated signed helper.
   if ShellExecute(0, 'open',

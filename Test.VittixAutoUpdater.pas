@@ -107,6 +107,7 @@ type
     [Test] procedure ApplyScriptKeepsBackupWhenRestoreFails;
     [Test] procedure ApplyScriptRecordsInterruptedApply;
     [Test] procedure ApplyScriptSerializesWithPerInstallLock;
+    [Test] procedure StaleApplyLockIsClearedOnlyWhenOld;
     [Test] procedure ApplyScriptRejectsUnsafeResultKeyAndVersion;
     [Test] procedure ApplyResultReaderParsesAndClearsResults;
     [Test] procedure StaleStagingSweepRemovesOnlyOldUnprotectedDirectories;
@@ -2651,6 +2652,34 @@ begin
     'Could not start the stand-in application process');
 end;
 
+// Starts a helper script without waiting for it. The caller closes the handles.
+function StartBatchScript(const ScriptPath: string): TProcessInformation;
+var
+  StartupInfo: TStartupInfo;
+  CommandLine: string;
+begin
+  FillChar(StartupInfo, SizeOf(StartupInfo), 0);
+  StartupInfo.cb := SizeOf(StartupInfo);
+  StartupInfo.dwFlags := STARTF_USESHOWWINDOW;
+  StartupInfo.wShowWindow := SW_HIDE;
+  FillChar(Result, SizeOf(Result), 0);
+  CommandLine := Format('cmd.exe /d /c ""%s" > "%s.log" 2>&1"', [ScriptPath, ScriptPath]);
+  UniqueString(CommandLine);
+  Assert.IsTrue(CreateProcess(nil, PChar(CommandLine), nil, nil, False,
+    CREATE_NEW_CONSOLE, nil, nil, StartupInfo, Result),
+    'Could not start the generated apply script');
+end;
+
+function WaitForProcessExit(const Process: TProcessInformation;
+  TimeoutMs: DWORD): DWORD;
+begin
+  Assert.AreEqual<DWORD>(WAIT_OBJECT_0,
+    WaitForSingleObject(Process.hProcess, TimeoutMs), 'helper did not finish');
+  Assert.IsTrue(GetExitCodeProcess(Process.hProcess, Result));
+  CloseHandle(Process.hThread);
+  CloseHandle(Process.hProcess);
+end;
+
 procedure PrepareWaitFixture(out Root, AppDir, AppExe, SourceDir,
   ScriptPath: string);
 begin
@@ -2935,9 +2964,9 @@ begin
     TFile.Delete(AppExe + '.old');
     TFile.WriteAllText(AppExe, 'A');
     TDirectory.Delete(TPath.Combine(StageDir, 'backup'), True);
-    // Clean up any lock folder from the first run (which exited early)
-    for var LockFolder in TDirectory.GetDirectories(TPath.GetTempPath, 'VittixAutoUpdater-Lock-*') do
-      TDirectory.Delete(LockFolder, True);
+    // The first run stopped without releasing the lock, as a kill would.
+    Assert.IsTrue(TDirectory.Exists(ApplyLockDirectory(AppExe)));
+    Assert.IsTrue(ClearStaleApplyLock(AppExe, 0));
     Script := BuildApplyScript(AppExe, SourceDir, AppDir,
       ['App.exe', 'data.txt'], nil, 0, 120, ResultKey, '2.0.0.0');
     Script := StringReplace(Script, 'start "" "', 'rem test restart "', [rfReplaceAll]);
@@ -2955,25 +2984,117 @@ end;
 
 procedure TVittixAutoUpdaterTests.ApplyScriptSerializesWithPerInstallLock;
 var
-  ResultKey: string;
-  Script: string;
-begin
-  ResultKey := NewTestResultKey;
-  try
-    // Build a script and verify the lock folder name is generated and used.
-    Script := BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
-      ['App.exe'], nil, 0, 120, ResultKey, '2.0');
+  Root, AppDir, AppExe, LockDir, ResultKey, Output: string;
+  Stage1, Stage2, Source1, Source2, Script1, Script2: string;
+  ApplyResult: TApplyResult;
+  Ping, Helper1, Helper2: TProcessInformation;
+  Waited: Integer;
 
-    // Verify the lock folder path is in the script.
-    Assert.IsTrue(Pos('VittixAutoUpdater-Lock-', Script) > 0, 'Lock folder not in script');
-    Assert.IsTrue(Pos(':ACQUIRE_LOCK', Script) > 0, 'Lock acquisition code not in script');
-    Assert.IsTrue(Pos('VAU_LOCK_DIR', Script) > 0, 'Lock directory variable not in script');
-    Assert.IsTrue(Pos('VAU_LOCK_RETRIES', Script) > 0, 'Lock retry counter not in script');
-    Assert.IsTrue(Pos('%VAU_LOCK_DIR%', Script) > 0, 'Lock path expansion not in script');
-    Assert.IsTrue(Pos('mkdir "%VAU_LOCK_DIR%"', Script) > 0, 'Lock mkdir command not in script');
-    Assert.IsTrue(Pos('rd /s /q "%VAU_LOCK_DIR%"', Script) > 0, 'Lock cleanup command not in script');
+  function Script(const SourceDir, ScriptPath: string; ProcessId: Cardinal): string;
+  begin
+    Result := BuildApplyScript(AppExe, SourceDir, AppDir, ['App.exe'], nil,
+      ProcessId, 120, ResultKey, '2.0.0.0');
+    Result := StringReplace(Result, 'start "" "', 'rem test restart "', [rfReplaceAll]);
+    TFile.WriteAllBytes(ScriptPath, TEncoding.UTF8.GetBytes(Result));
+  end;
+
+begin
+  Root := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  AppDir := TPath.Combine(Root, 'app');
+  AppExe := TPath.Combine(AppDir, 'App.exe');
+  Stage1 := TPath.Combine(Root, 'stage1');
+  Stage2 := TPath.Combine(Root, 'stage2');
+  Source1 := TPath.Combine(Stage1, 'payload');
+  Source2 := TPath.Combine(Stage2, 'payload');
+  Script1 := TPath.Combine(Stage1, 'apply.cmd');
+  Script2 := TPath.Combine(Stage2, 'apply.cmd');
+  ResultKey := NewTestResultKey;
+  LockDir := ApplyLockDirectory(AppExe);
+  TDirectory.CreateDirectory(AppDir);
+  TDirectory.CreateDirectory(Source1);
+  TDirectory.CreateDirectory(Source2);
+  FillChar(Ping, SizeOf(Ping), 0);
+  try
+    TFile.WriteAllText(AppExe, 'A');
+    TFile.WriteAllText(TPath.Combine(Source1, 'App.exe'), 'B');
+    TFile.WriteAllText(TPath.Combine(Source2, 'App.exe'), 'C');
+
+    // Helper 1 takes the lock, then waits for the stand-in application.
+    Ping := StartHiddenPing(60);
+    Script(Source1, Script1, Ping.dwProcessId);
+    Script(Source2, Script2, 0);
+    Helper1 := StartBatchScript(Script1);
+    Waited := 0;
+    while not TDirectory.Exists(LockDir) and (Waited < 200) do
+    begin
+      Sleep(50);
+      Inc(Waited);
+    end;
+    Assert.IsTrue(TDirectory.Exists(LockDir), 'helper 1 never took the lock');
+
+    // Helper 2 targets the same installation, gives up, and changes nothing.
+    Helper2 := StartBatchScript(Script2);
+    Assert.AreEqual<DWORD>(1, WaitForProcessExit(Helper2, 60000));
+    Assert.IsTrue(TDirectory.Exists(LockDir), 'helper 2 must not remove helper 1''s lock');
+    Assert.AreEqual('A', TFile.ReadAllText(AppExe));
+    Assert.IsFalse(FileExists(AppExe + '.old'));
+    Assert.IsFalse(TDirectory.Exists(Source2), 'helper 2 must clean its own staging');
+    Assert.IsTrue(TDirectory.Exists(Source1), 'helper 2 must not touch helper 1''s staging');
+    Assert.IsFalse(ReadApplyResult(ResultKey, ApplyResult, False, 0),
+      'helper 2 must not write the shared result');
+
+    // Once the application exits, helper 1 finishes and releases the lock.
+    TerminateProcess(Ping.hProcess, 0);
+    Assert.AreEqual<DWORD>(0, WaitForProcessExit(Helper1, 60000));
+    Assert.AreEqual('B', TFile.ReadAllText(AppExe));
+    Assert.IsTrue(ReadApplyResult(ResultKey, ApplyResult, True));
+    Assert.AreEqual(Ord(aoApplied), Ord(ApplyResult.Outcome));
+    Assert.IsFalse(TDirectory.Exists(LockDir), 'the lock must be released');
+    Output := '';
   finally
+    if Ping.hProcess <> 0 then
+    begin
+      TerminateProcess(Ping.hProcess, 0);
+      CloseHandle(Ping.hThread);
+      CloseHandle(Ping.hProcess);
+    end;
+    ClearStaleApplyLock(AppExe, 0);
     DeleteApplyResult(ResultKey);
+    if TDirectory.Exists(Root) then
+      TDirectory.Delete(Root, True);
+  end;
+end;
+
+procedure TVittixAutoUpdaterTests.StaleApplyLockIsClearedOnlyWhenOld;
+var
+  Root, AppExe, OtherExe, LockDir, OtherLockDir: string;
+begin
+  Root := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  AppExe := TPath.Combine(Root, 'app\App.exe');
+  OtherExe := TPath.Combine(Root, 'other\App.exe');
+  LockDir := ApplyLockDirectory(AppExe);
+  OtherLockDir := ApplyLockDirectory(OtherExe);
+  Assert.AreNotEqual(LockDir, OtherLockDir, 'locks are per installation');
+  try
+    Assert.IsFalse(ClearStaleApplyLock(AppExe, StaleApplyLockSeconds),
+      'nothing to clear');
+    TDirectory.CreateDirectory(LockDir);
+    TDirectory.CreateDirectory(OtherLockDir);
+
+    // A fresh lock may belong to a running helper.
+    Assert.IsFalse(ClearStaleApplyLock(AppExe, StaleApplyLockSeconds));
+    Assert.IsTrue(TDirectory.Exists(LockDir));
+
+    // A lock left by a helper that died is cleared, and only this install's.
+    TDirectory.SetCreationTimeUtc(LockDir,
+      TTimeZone.Local.ToUniversalTime(Now) - 2 * StaleApplyLockSeconds / SecsPerDay);
+    Assert.IsTrue(ClearStaleApplyLock(AppExe, StaleApplyLockSeconds));
+    Assert.IsFalse(TDirectory.Exists(LockDir));
+    Assert.IsTrue(TDirectory.Exists(OtherLockDir));
+    Assert.IsFalse(ClearStaleApplyLock(AppExe, StaleApplyLockSeconds));
+  finally
+    ClearStaleApplyLock(AppExe, 0);
+    ClearStaleApplyLock(OtherExe, 0);
   end;
 end;
 
