@@ -1016,7 +1016,7 @@ function BuildApplyScript(const AppExe, SourcePath, AppDir: string;
 var
   Lines, Backup, Install, Restore: TStringList;
   ExeName, Stage, BackupRoot, Entry, PreservedPath, Destination, Source,
-    Saved, Marker, IndexText: string;
+    Saved, Marker, IndexText, InstallHash, LockDir: string;
   PreservedDestinations: TArray<string>;
   I: Integer;
   Preserve, IsExe: Boolean;
@@ -1099,6 +1099,8 @@ begin
   Stage := IncludeTrailingPathDelimiter(ExtractFileDir(
     ExcludeTrailingPathDelimiter(SourcePath)));
   BackupRoot := Stage + 'backup';
+  InstallHash := InstallIdentityHash(AppExe);
+  LockDir := TPath.Combine(TPath.GetTempPath, 'VittixAutoUpdater-Lock-' + InstallHash);
   Lines := TStringList.Create;
   Backup := TStringList.Create;
   Install := TStringList.Create;
@@ -1111,6 +1113,19 @@ begin
     Lines.Add('set VAU_LAST=-1');
     Lines.Add('set VAU_CODE=' + IntToStr(Ord(aoNotApplied)));
     Lines.Add('set RETRIES=0');
+    Lines.Add('set VAU_LOCK_RETRIES=0');
+    Lines.Add(Format('set VAU_LOCK_DIR=%s', [BatchPath(LockDir)]));
+    // Acquire the per-installation lock to prevent concurrent applies.
+    Lines.Add(':ACQUIRE_LOCK');
+    Lines.Add('mkdir "%VAU_LOCK_DIR%" 2>nul');
+    Lines.Add('if errorlevel 1 goto LOCK_EXISTS');
+    Lines.Add('goto LOCK_ACQUIRED');
+    Lines.Add(':LOCK_EXISTS');
+    Lines.Add('set /a VAU_LOCK_RETRIES+=1');
+    Lines.Add('if %VAU_LOCK_RETRIES% LSS 10 (timeout /t 1 /nobreak >nul & goto ACQUIRE_LOCK)');
+    Lines.Add('goto RENAME_FAILED');
+    Lines.Add(':LOCK_ACQUIRED');
+    Lines.Add('');
     if WaitProcessId <> 0 then
     begin
       if WaitTimeoutSeconds < 1 then
@@ -1220,6 +1235,7 @@ begin
     WriteResult(IntToStr(Ord(aoApplied)), False);
     Lines.Add(Format('start "" "%s"', [BatchPath(AppExe)]));
     CleanupStage(True);
+    Lines.Add('rd /s /q "%VAU_LOCK_DIR%" 2>nul');
     // Leave the batch context before removing its source file and the then
     // empty staging directory.
     Lines.Add(Format('(goto) 2>nul & del "%%~f0" & rd "%s" 2>nul & exit /b 0',
@@ -1242,6 +1258,7 @@ begin
     WriteResult(IntToStr(Ord(aoNotApplied)), False);
     Lines.Add(':CLEANUP_FAILED');
     CleanupStage(True);
+    Lines.Add('rd /s /q "%VAU_LOCK_DIR%" 2>nul');
     Lines.Add(Format('(goto) 2>nul & del "%%~f0" & rd "%s" 2>nul & exit /b 1',
       [BatchPath(Stage)]));
 
@@ -1249,6 +1266,7 @@ begin
     // Keep the backup and this staging directory for manual recovery.
     WriteResult(IntToStr(Ord(aoRestoreFailed)), True);
     CleanupStage(False);
+    Lines.Add('rd /s /q "%VAU_LOCK_DIR%" 2>nul');
     Lines.Add('exit /b 2');
     Result := Lines.Text;
   finally

@@ -106,6 +106,7 @@ type
     [Test] procedure ApplyScriptRecordsOutcomeAndCleansStaging;
     [Test] procedure ApplyScriptKeepsBackupWhenRestoreFails;
     [Test] procedure ApplyScriptRecordsInterruptedApply;
+    [Test] procedure ApplyScriptSerializesWithPerInstallLock;
     [Test] procedure ApplyScriptRejectsUnsafeResultKeyAndVersion;
     [Test] procedure ApplyResultReaderParsesAndClearsResults;
     [Test] procedure StaleStagingSweepRemovesOnlyOldUnprotectedDirectories;
@@ -2934,6 +2935,9 @@ begin
     TFile.Delete(AppExe + '.old');
     TFile.WriteAllText(AppExe, 'A');
     TDirectory.Delete(TPath.Combine(StageDir, 'backup'), True);
+    // Clean up any lock folder from the first run (which exited early)
+    for var LockFolder in TDirectory.GetDirectories(TPath.GetTempPath, 'VittixAutoUpdater-Lock-*') do
+      TDirectory.Delete(LockFolder, True);
     Script := BuildApplyScript(AppExe, SourceDir, AppDir,
       ['App.exe', 'data.txt'], nil, 0, 120, ResultKey, '2.0.0.0');
     Script := StringReplace(Script, 'start "" "', 'rem test restart "', [rfReplaceAll]);
@@ -2949,6 +2953,30 @@ begin
   end;
 end;
 
+procedure TVittixAutoUpdaterTests.ApplyScriptSerializesWithPerInstallLock;
+var
+  ResultKey: string;
+  Script: string;
+begin
+  ResultKey := NewTestResultKey;
+  try
+    // Build a script and verify the lock folder name is generated and used.
+    Script := BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
+      ['App.exe'], nil, 0, 120, ResultKey, '2.0');
+
+    // Verify the lock folder path is in the script.
+    Assert.IsTrue(Pos('VittixAutoUpdater-Lock-', Script) > 0, 'Lock folder not in script');
+    Assert.IsTrue(Pos(':ACQUIRE_LOCK', Script) > 0, 'Lock acquisition code not in script');
+    Assert.IsTrue(Pos('VAU_LOCK_DIR', Script) > 0, 'Lock directory variable not in script');
+    Assert.IsTrue(Pos('VAU_LOCK_RETRIES', Script) > 0, 'Lock retry counter not in script');
+    Assert.IsTrue(Pos('%VAU_LOCK_DIR%', Script) > 0, 'Lock path expansion not in script');
+    Assert.IsTrue(Pos('mkdir "%VAU_LOCK_DIR%"', Script) > 0, 'Lock mkdir command not in script');
+    Assert.IsTrue(Pos('rd /s /q "%VAU_LOCK_DIR%"', Script) > 0, 'Lock cleanup command not in script');
+  finally
+    DeleteApplyResult(ResultKey);
+  end;
+end;
+
 procedure TVittixAutoUpdaterTests.ApplyScriptRejectsUnsafeResultKeyAndVersion;
 var
   Value: string;
@@ -2961,7 +2989,7 @@ begin
         BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
           ['App.exe'], nil, 0, 120, Value, '');
       end,
-      EArgumentException, Value);
+      EArgumentException);
   for Value in TArray<string>.Create('1.0" & calc', '1.0 ', '%1') do
     Assert.WillRaise(
       procedure
@@ -2969,7 +2997,7 @@ begin
         BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
           ['App.exe'], nil, 0, 120, 'Software\Vittix', Value);
       end,
-      EArgumentException, Value);
+      EArgumentException);
   Assert.IsTrue(Pos('reg add "HKCU\Software\Vittix_Test-1" /v Version /t REG_SZ /d "1.2.3.4"',
     BuildApplyScript('C:\App\App.exe', 'C:\Stage\extract', 'C:\App',
       ['App.exe'], nil, 0, 120, 'Software\Vittix_Test-1', '1.2.3.4')) > 0);
