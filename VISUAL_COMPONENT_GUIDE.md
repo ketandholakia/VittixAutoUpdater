@@ -1,6 +1,6 @@
 # VittixAutoUpdater Visual Component Guide
 
-This guide provides comprehensive documentation for using the enhanced visual components of VittixAutoUpdater in your Delphi applications.
+Delphi 12 Athens is the oldest verified compiler for VittixAutoUpdater on Windows. See [package installation](PACKAGE_INSTALLATION.md) for IDE setup.
 
 ## Table of Contents
 
@@ -234,7 +234,7 @@ type
     property OnStateChange: TUpdateStateChangeEvent;
     
     // Download progress updates
-    property OnDownloadProgress: TDownloadProgressEvent;
+    property OnDownloadProgress: TVittixDownloadProgressEvent;
     
     // User decision requests
     property OnUpdateDecision: TUpdateDecisionEvent;
@@ -244,8 +244,47 @@ type
     
     // Settings button clicked
     property OnSettingsClick: TNotifyEvent;
+
+    // Outcome of the previous update, raised once after the form loads
+    property OnPreviousApplyResult: TPreviousApplyResultEvent;
   end;
 ```
+
+`OnUpdateComplete` fires when the apply helper starts, before any file is
+replaced. The helper records the real outcome, and the component reports it
+through `OnPreviousApplyResult` when the restarted application loads:
+
+```pascal
+procedure TMainForm.UpdaterUIPreviousApplyResult(Sender: TObject;
+  const ApplyResult: TApplyResult);
+begin
+  if ApplyResult.Outcome <> aoApplied then
+    MessageDlg(ApplyResultMessage(ApplyResult), mtWarning, [mbOK], 0);
+end;
+```
+
+`ApplyResult.Outcome` is `aoApplied`, `aoNotApplied` (the application did not
+close within 120 seconds), `aoRolledBack`, `aoRestoreFailed`, or
+`aoInterrupted` (the helper was killed or the machine lost power before it
+finished, so the installation may be partially updated). For
+`aoRestoreFailed` and `aoInterrupted`, `ApplyResult.RecoveryPath` names the
+staging directory that keeps the backup. An interrupted result is reported
+only once its marker is 15 minutes old, so that starting the application by
+hand during an update does not report an update that is still running.
+Without a handler, the status label shows the outcome.
+Applications that create `TUpdateEngine` directly call
+`Engine.TakePreviousApplyResult` at startup instead.
+
+### Thread affinity and diagnostics
+
+The visual component delivers its events on the main thread. Leave its internal
+engine's `SynchronizeEvents` setting at `False`. Standalone engines can enable
+that property to queue state and progress notifications to the main thread.
+
+Set `Updater.Engine.OnLog` to observe network logs on the operation thread.
+A failed manifest check includes the network manager's `LastError` in the
+failure message. Configure a version resource or set
+`Updater.Engine.CurrentVersion` explicitly.
 
 ### Event Implementation Examples
 
@@ -629,7 +668,7 @@ end;
 
 ## Best Practices
 
-1. **Always handle the OnUpdateComplete event** to notify users of success/failure
+1. **Handle OnUpdateComplete and OnPreviousApplyResult** to notify users of success or failure. Only OnPreviousApplyResult reports whether files were replaced.
 2. **Provide user control** over when updates are installed
 3. **Save user preferences** for update behavior
 4. **Test with various network conditions** including slow connections and proxies
@@ -645,3 +684,16 @@ end;
 The VittixAutoUpdater visual components provide a complete, professional solution for application updating in Delphi. With multiple UI styles, comprehensive event handling, and extensive customization options, they can be adapted to fit any application's needs.
 
 For additional support and examples, refer to the demo application and the main VittixAutoUpdater documentation.
+
+### Preserving local files during installation
+
+Set `Config.PreserveFiles` to application-relative paths such as
+`config/settings.ini`. The updater keeps existing files on the list and installs
+payload files where those paths are missing. It backs up other replaced files
+in private staging and restores them if copying fails. `ResetToInitialState`
+requests cancellation and the engine cleans staging once its worker exits.
+
+`ConfigData` version 4 stores this list and loads versions 1 through 3.
+Versions 1 and 2 use an empty preserve list. Legacy HMAC settings in old DFMs
+are discarded. The visual progress event type is `TVittixDownloadProgressEvent`.
+Manifest severity values are `sevOptional`, `sevRecommended` and `sevCritical`.
