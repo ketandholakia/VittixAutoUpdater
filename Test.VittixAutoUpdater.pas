@@ -1873,6 +1873,7 @@ begin
       end);
     Assert.AreEqual<TUpdateCheckResult>(ucrError, CallbackResult);
     Assert.AreEqual<TUpdateState>(usFailed, Engine.State);
+    Assert.Contains(Engine.StatusMessage, 'signature verification is mandatory');
   finally
     Engine.Free;
   end;

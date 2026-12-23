@@ -117,6 +117,7 @@ type
     FCurrentVersion: TAppVersion;
     FHasCurrentVersion: Boolean;
     FState: TUpdateState;
+    FStatusMessage: string;
     FDownloadedFile: string;
     FDownloadedVersion: TAppVersion;
     FExtractPath: string;
@@ -158,6 +159,7 @@ type
       var Abort: Boolean);
     procedure SetState(NewState: TUpdateState; const StatusMsg: string);
     procedure SetConfig(const Value: TUpdaterConfig);
+    function GetStatusMessage: string;
     procedure ReadCurrentVersion(const FileName: string);
     procedure SetCurrentVersion(const Value: TAppVersion);
     procedure QueueCheckCompletion(OperationGeneration: Int64;
@@ -227,6 +229,8 @@ type
 
     property CurrentVersion: TAppVersion read FCurrentVersion write SetCurrentVersion;
     property State: TUpdateState read FState;
+    /// <summary>Text of the latest state change, for example the failure reason.</summary>
+    property StatusMessage: string read GetStatusMessage;
     property Config: TUpdaterConfig read FConfig write SetConfig;
     property LastManifest: TUpdateManifest read FLastManifest;
 
@@ -1747,6 +1751,13 @@ procedure TUpdateEngine.NotifyState(NewState: TUpdateState; const StatusMsg: str
 var
   QueuedMessage: string;
 begin
+  // Recorded even without a handler, so callers can poll StatusMessage.
+  FStateLock.Acquire;
+  try
+    FStatusMessage := StatusMsg;
+  finally
+    FStateLock.Release;
+  end;
   if not Assigned(FOnStateChange) then
     Exit;
   if FSynchronizeEvents and (GetCurrentThreadId <> MainThreadID) then
@@ -1795,6 +1806,16 @@ begin
     FStateLock.Release;
   end;
   NotifyState(NewState, StatusMsg);
+end;
+
+function TUpdateEngine.GetStatusMessage: string;
+begin
+  FStateLock.Acquire;
+  try
+    Result := FStatusMessage;
+  finally
+    FStateLock.Release;
+  end;
 end;
 
 procedure TUpdateEngine.SetConfig(const Value: TUpdaterConfig);
